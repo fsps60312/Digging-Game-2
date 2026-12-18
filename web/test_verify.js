@@ -266,6 +266,28 @@ vm.runInContext(`
   if (st.visibleBullets.length < 1) throw new Error("Fairness: on-screen bullet should be visible");
   if (st.visibleSmoke.length < 1) throw new Error("Fairness: on-screen smoke puff should be visible");
 
+  // Verify reaction delay pipeline: external change must NOT reach agent until delayTicks elapse!
+  const seenHpHistory = [];
+  DG2Agent.setReactionDelay(150); // 9 ticks @ 60Hz
+  const dTicks = DG2Agent.getReactionDelayTicks();
+  if (dTicks !== 9) throw new Error("Expected 9 delay ticks for 150ms, got " + dTicks);
+  Health.VALUE = Health.MAXIMUM;
+  const fullHp = Health.VALUE;
+  DG2Agent.attach((s) => { seenHpHistory.push(s.hp); }, "DelayProbe");
+  // Tick 0: initial snapshot with full HP
+  Game.ProcessStep();
+  // Drop HP right after tick 0; agent must NOT see the drop until dTicks later!
+  Health.VALUE = 25;
+  for (let i = 0; i < dTicks + 3; i++) Game.ProcessStep();
+  DG2Agent.detach();
+  Health.VALUE = fullHp;
+  if (seenHpHistory[dTicks - 1] < fullHp - 1) {
+    throw new Error("Reaction delay violated: agent saw HP drop too early at tick " + (dTicks - 1) + " (" + seenHpHistory[dTicks - 1] + ")");
+  }
+  if (seenHpHistory[dTicks + 1] > 30) {
+    throw new Error("Reaction delay stuck: agent did not receive HP drop after " + dTicks + " ticks (" + seenHpHistory[dTicks + 1] + ")");
+  }
+
   // Run Fair BossAI and verify toggleBossAI() turns BOTH on and off cleanly (and renders overlay!)
   DG2Agent.toggleBossAI();
   if (!DG2Agent._bossAIActive || !DG2Agent.isActive()) throw new Error("toggleBossAI() failed to activate BossAI");

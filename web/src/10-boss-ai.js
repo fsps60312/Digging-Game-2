@@ -23,6 +23,8 @@ const DG2Agent = {
   _bossAIActive: false,
   _onStatusChange: null,
   _showOverlay: true,
+  _reactionDelayMs: 150, // Human-like visual reaction delay (150ms = 9 ticks @ 60Hz)
+  _obsQueue: [],
   _lastState: null,
   _actionFlash: { aid: 0, barrel: 0, door: 0, esc: 0, click: 0 },
   _lastActionText: "",
@@ -337,6 +339,7 @@ const DG2Agent = {
     DG2Agent._agentFn = null;
     DG2Agent._agentName = null;
     DG2Agent._bossAIActive = false;
+    DG2Agent._obsQueue = [];
     DG2Agent._lastState = null;
     DG2Agent._lastActionText = "";
     DG2Agent._lastActionTimer = 0;
@@ -344,6 +347,17 @@ const DG2Agent = {
   },
 
   setOverlay(enabled) { DG2Agent._showOverlay = !!enabled; },
+
+  setReactionDelay(ms) {
+    DG2Agent._reactionDelayMs = Math.max(0, Math.round(Number(ms) || 0));
+    DG2Agent._obsQueue = [];
+  },
+
+  getReactionDelay() { return DG2Agent._reactionDelayMs; },
+  getReactionDelayTicks() {
+    return Math.round((DG2Agent._reactionDelayMs / 1000.0) * CONST.UpdateFrequency);
+  },
+  getDelayedState() { return DG2Agent._lastState; },
 
   isActive() { return DG2Agent._agentFn !== null; },
 
@@ -385,9 +399,24 @@ const DG2Agent = {
       DG2Agent.releaseAll();
       return;
     }
-    const state = DG2Agent.getState();
-    DG2Agent._lastState = state;
-    DG2Agent._agentFn(state, DG2Agent);
+    // Enqueue fresh fair observation and deliver strictly delayed state (human reaction latency!)
+    const freshState = DG2Agent.getState();
+    const delayTicks = DG2Agent.getReactionDelayTicks();
+    let deliveredState;
+    if (delayTicks <= 0) {
+      DG2Agent._obsQueue = [];
+      deliveredState = freshState;
+    } else {
+      DG2Agent._obsQueue.push(freshState);
+      if (DG2Agent._obsQueue.length > delayTicks) {
+        deliveredState = DG2Agent._obsQueue.shift();
+      } else {
+        // Warmup window: AI only sees the initial frozen snapshot until reaction delay elapses
+        deliveredState = DG2Agent._obsQueue[0];
+      }
+    }
+    DG2Agent._lastState = deliveredState;
+    DG2Agent._agentFn(deliveredState, DG2Agent);
     PublicVariables.Preprocess_KeyMouseEvents();
   },
 
@@ -572,6 +601,7 @@ const DG2Agent = {
       const line2 =
         `estV:(${BossAI.estVx.toFixed(0)},${BossAI.estVy.toFixed(0)})  ` +
         `RPM:${Math.round(BossAI.estRpm)}->${tgtRpmTxt}  ` +
+        `Dly:${DG2Agent._reactionDelayMs}ms  ` +
         `X:${xTxt}  See:${seen.length ? seen.join(" ") : "SKY"}`;
       drawShadowText(line2, 10, row2Y, "#a7f3d0", "bold 11px monospace", "left");
     }
@@ -598,7 +628,8 @@ const BossAI = {
   barrelsUsed: 0,
   resupplies: 0,
 
-  // Internal state estimator (pure dead-reckoning + fair observations)
+  // Internal state estimator (pure dead-reckoning + fair delayed observations + own-input forward model)
+  prevObsTime: null,
   prevY: null,
   prevX: null,
   prevVy: 0.0,
@@ -607,17 +638,32 @@ const BossAI = {
   offZoneOnScreenTicks: 0,
   offScreenTicks: 0,
   blindArrowTicks: 0,
+  obsVx: 0.0,
+  obsVy: 0.0,
+  obsTilt: 0.0,
+  obsRpm: 0.0,
   estVx: 0.0,
   estVy: 0.0,
   estTilt: 0.0,
   estRpm: 0.0,
+  estY: 0.0,
+  predDeltaX: 0.0,
+  predDeltaY: 0.0,
   lastTargetTilt: null,
   lastTargetRpm: null,
   lastCmd: { up: false, down: false, left: false, right: false },
+  cmdHistory: [],
+  pendingAids: [],
+  pendingBarrels: [],
+  pendingBuys: [],
+  warpCooldown: 0,
+  exitCooldown: 0,
 
   // Inferred boss arena & combat memory
   inZoneMemory: false,
   lastArrowAngle: null,
+  prevObsArrowAngle: null,
+  arrowOmega: 0.0,
   estAreaBot: null,
   estAreaTop: null,
   maxClearedY: 0.0,
@@ -639,6 +685,7 @@ const BossAI = {
     BossAI.firstAidsUsed = 0;
     BossAI.barrelsUsed = 0;
     BossAI.resupplies = 0;
+    BossAI.prevObsTime = null;
     BossAI.prevY = null;
     BossAI.prevX = null;
     BossAI.prevVy = 0.0;
@@ -647,15 +694,30 @@ const BossAI = {
     BossAI.offZoneOnScreenTicks = 0;
     BossAI.offScreenTicks = 0;
     BossAI.blindArrowTicks = 0;
+    BossAI.obsVx = 0.0;
+    BossAI.obsVy = 0.0;
+    BossAI.obsTilt = 0.0;
+    BossAI.obsRpm = 0.0;
     BossAI.estVx = 0.0;
     BossAI.estVy = 0.0;
     BossAI.estTilt = 0.0;
     BossAI.estRpm = 0.0;
+    BossAI.estY = 0.0;
+    BossAI.predDeltaX = 0.0;
+    BossAI.predDeltaY = 0.0;
     BossAI.lastTargetTilt = null;
     BossAI.lastTargetRpm = null;
     BossAI.lastCmd = { up: false, down: false, left: false, right: false };
+    BossAI.cmdHistory = [];
+    BossAI.pendingAids = [];
+    BossAI.pendingBarrels = [];
+    BossAI.pendingBuys = [];
+    BossAI.warpCooldown = 0;
+    BossAI.exitCooldown = 0;
     BossAI.inZoneMemory = false;
     BossAI.lastArrowAngle = null;
+    BossAI.prevObsArrowAngle = null;
+    BossAI.arrowOmega = 0.0;
     BossAI.estAreaBot = null;
     BossAI.estAreaTop = null;
     BossAI.maxClearedY = 0.0;
@@ -695,11 +757,60 @@ const BossAI = {
     return samples[samples.length >> 1];
   },
 
-  _updateEstimator(state) {
+  _stepOwnPhysics(st, cmd, onGround) {
+    const HZ = CONST.UpdateFrequency;
+    const MASS = 11000.0;
+    const TILT_STEP = Math.PI / (2.0 * HZ);
+
+    // Tilt update
+    if (onGround) {
+      st.tilt = M.approach(st.tilt, 0.0, 3.0 * TILT_STEP);
+    } else {
+      if (cmd.left && !cmd.right) st.tilt -= TILT_STEP;
+      else if (cmd.right && !cmd.left) st.tilt += TILT_STEP;
+      else st.tilt = M.approach(st.tilt, 0.0, TILT_STEP);
+      if (st.tilt > Math.PI) st.tilt -= 2.0 * Math.PI;
+      if (st.tilt < -Math.PI) st.tilt += 2.0 * Math.PI;
+    }
+
+    // RPM update
+    const fric = Math.max(0.2, st.rpm * 0.2 / 500.0);
+    let rotF = 0.0;
+    const adjRot = st.rpm === 0 ? 2000.0 : Math.min(2000.0, 10000.0 / st.rpm);
+    if (cmd.up && !cmd.down) rotF = adjRot;
+    else if (cmd.down && !cmd.up && !onGround) rotF = -adjRot;
+    st.rpm = Math.max(0.0, M.approach(st.rpm, 0.0, fric) + rotF / 100.0);
+
+    // Velocity & altitude free-flight step
+    const vUp = st.vx * Math.sin(st.tilt) - st.vy * Math.cos(st.tilt);
+    const lift = (st.rpm * 0.2 - vUp) * 200.0;
+    const fx = Math.sin(st.tilt) * lift - st.vx * 0.01 * MASS;
+    const fy = -Math.cos(st.tilt) * lift + 0.098 * MASS - st.vy * 0.01 * MASS;
+    st.vx += fx / MASS;
+    st.vy += fy / MASS;
+    if (onGround && st.vy > 0) st.vy = 0.0;
+    st.x += st.vx / HZ;
+    st.y += st.vy / HZ;
+  },
+
+  _updateEstimator(state, api) {
     const pod = state.pod;
     const HZ = CONST.UpdateFrequency;
     const MASS = 11000.0;
-    const TILT_STEP = Math.PI / (2.0 * HZ); // Swashplate LV8 estimate
+    const delayTicks = api && api.getReactionDelayTicks ? api.getReactionDelayTicks() : 0;
+
+    // Decrement in-flight action timers (prevents spamming during visual delay!)
+    const decayQueue = (q) => {
+      for (let i = q.length - 1; i >= 0; i--) {
+        q[i]--;
+        if (q[i] <= 0) q.splice(i, 1);
+      }
+    };
+    decayQueue(BossAI.pendingAids);
+    decayQueue(BossAI.pendingBarrels);
+    decayQueue(BossAI.pendingBuys);
+    if (BossAI.warpCooldown > 0) BossAI.warpCooldown--;
+    if (BossAI.exitCooldown > 0) BossAI.exitCooldown--;
 
     if (pod.onScreen) BossAI.offScreenTicks = 0;
     else BossAI.offScreenTicks++;
@@ -707,88 +818,105 @@ const BossAI = {
     if (state.redArrowAngle !== null || state.visibleBoss) BossAI.blindArrowTicks = 0;
     else BossAI.blindArrowTicks++;
 
+    // Detect whether this is a repeated warmup frame (same state.time during initial delay fill)
+    const isFreshObs = BossAI.prevObsTime === null || state.time > BossAI.prevObsTime + 1e-6;
+    BossAI.prevObsTime = state.time;
+
     // While inside a station, Pod physics are paused -> don't decay/integrate estimator!
     if (state.inStation) {
       BossAI.prevY = pod.y;
       BossAI.prevX = pod.x;
+      BossAI.estY = pod.y;
       return;
     }
 
+    // Command that was executing at the delayed observation's timestamp (t - delayTicks - 1)
+    const obsCmd = (delayTicks > 0 && BossAI.cmdHistory.length > delayTicks)
+      ? BossAI.cmdHistory[BossAI.cmdHistory.length - delayTicks - 1]
+      : BossAI.lastCmd;
+
     // Detect teleport (Any Door) via sudden jump in Altimeter y
-    const teleported = BossAI.prevY !== null && Math.abs(pod.y - BossAI.prevY) > 15.0;
+    const teleported = isFreshObs && BossAI.prevY !== null && Math.abs(pod.y - BossAI.prevY) > 15.0;
 
-    // 1. Exact vertical velocity from Altimeter (always visible!)
-    BossAI.prevVy = BossAI.estVy;
-    if (teleported) {
-      BossAI.estVy = 0.0;
-      BossAI.estVx = 0.0;
-      BossAI.prevVy = 0.0;
-      BossAI.prevX = pod.x;
-      BossAI.prevBossDx = null;
-      BossAI.prevBossDy = null;
-      BossAI.inZoneMemory = false;
-      BossAI.lastArrowAngle = null;
-    } else if (BossAI.prevY !== null) {
-      BossAI.estVy = (pod.y - BossAI.prevY) * HZ;
-    }
-    BossAI.prevY = pod.y;
+    if (isFreshObs) {
+      // 1. Exact delayed vertical velocity from Altimeter (always visible!)
+      BossAI.prevVy = BossAI.obsVy;
+      if (teleported) {
+        BossAI.obsVy = 0.0;
+        BossAI.obsVx = 0.0;
+        BossAI.prevVy = 0.0;
+        BossAI.prevX = pod.x;
+        BossAI.prevBossDx = null;
+        BossAI.prevBossDy = null;
+        BossAI.inZoneMemory = false;
+        BossAI.lastArrowAngle = null;
+      } else if (BossAI.prevY !== null) {
+        BossAI.obsVy = (pod.y - BossAI.prevY) * HZ;
+      }
+      BossAI.prevY = pod.y;
 
-    // 2. Tilt: snap to ground-truth when pod is on screen; otherwise integrate own left/right inputs
-    if (pod.tilt !== null) {
-      BossAI.estTilt = pod.tilt;
-    } else {
-      if (BossAI.lastCmd.left && !BossAI.lastCmd.right) BossAI.estTilt -= TILT_STEP;
-      else if (BossAI.lastCmd.right && !BossAI.lastCmd.left) BossAI.estTilt += TILT_STEP;
-      else BossAI.estTilt = M.approach(BossAI.estTilt, 0.0, TILT_STEP);
-      if (BossAI.estTilt > Math.PI) BossAI.estTilt -= 2.0 * Math.PI;
-      if (BossAI.estTilt < -Math.PI) BossAI.estTilt += 2.0 * Math.PI;
-    }
+      // 2 & 3. Advance delayed tilt & RPM using the command that was active at (t - delayTicks - 1)
+      const tmp = { tilt: BossAI.obsTilt, rpm: BossAI.obsRpm, vx: BossAI.obsVx, vy: BossAI.obsVy, x: 0.0, y: pod.y };
+      BossAI._stepOwnPhysics(tmp, obsCmd, pod.onGround);
+      BossAI.obsTilt = pod.tilt !== null ? pod.tilt : tmp.tilt;
+      BossAI.obsRpm = tmp.rpm;
 
-    // 3. RPM estimator from own throttle history + Altimeter vertical acceleration correction!
-    const fric = Math.max(0.2, BossAI.estRpm * 0.2 / 500.0);
-    let rotF = 0.0;
-    const adjRot = BossAI.estRpm === 0 ? 2000.0 : Math.min(2000.0, 10000.0 / BossAI.estRpm);
-    if (BossAI.lastCmd.up && !BossAI.lastCmd.down) rotF = adjRot;
-    else if (BossAI.lastCmd.down && !BossAI.lastCmd.up && !pod.onGround) rotF = -adjRot;
-    BossAI.estRpm = Math.max(0.0, M.approach(BossAI.estRpm, 0.0, fric) + rotF / 100.0);
+      // Altimeter-derived RPM sanity correction at (t - delayTicks) (100% fair: purely from pod.y derivative!)
+      const ayTick = BossAI.obsVy - BossAI.prevVy;
+      const cosT = Math.cos(BossAI.obsTilt);
+      if (!teleported && !pod.onGround && Math.abs(cosT) > 0.45 && Math.abs(ayTick) < 3.0) {
+        const vUp = BossAI.obsVx * Math.sin(BossAI.obsTilt) - BossAI.prevVy * cosT;
+        const liftNeeded = (0.098 - 0.01 * BossAI.prevVy - ayTick) * MASS / cosT;
+        const obsRpm = M.confine((liftNeeded / 200.0 + vUp) / 0.2, 0.0, 520.0);
+        BossAI.obsRpm = BossAI.obsRpm * 0.88 + obsRpm * 0.12;
+      }
 
-    // Altimeter-derived RPM sanity correction (100% fair: purely from pod.y derivative!)
-    const ayTick = BossAI.estVy - BossAI.prevVy; // change in blk/s per tick
-    const cosT = Math.cos(BossAI.estTilt);
-    if (!teleported && !pod.onGround && Math.abs(cosT) > 0.45 && Math.abs(ayTick) < 3.0) {
-      const vUp = BossAI.estVx * Math.sin(BossAI.estTilt) - BossAI.prevVy * cosT;
-      const liftNeeded = (0.098 - 0.01 * BossAI.prevVy - ayTick) * MASS / cosT;
-      const obsRpm = M.confine((liftNeeded / 200.0 + vUp) / 0.2, 0.0, 520.0);
-      BossAI.estRpm = BossAI.estRpm * 0.88 + obsRpm * 0.12;
-    }
-
-    // 4. Horizontal velocity estimator (ZERO access to hidden pod.x when in open sky!)
-    if (!teleported) {
-      if (pod.x !== null && BossAI.prevX !== null) {
-        // Exact when near ground or border is visible on screen
-        BossAI.estVx = (pod.x - BossAI.prevX) * HZ;
-      } else if (state.visibleBoss && state.visibleBoss.dx !== null && BossAI.prevBossDx !== null) {
-        // Optical flow from on-screen boss! (boss drifts <= 1 blk/s)
-        const optVx = -(state.visibleBoss.dx - BossAI.prevBossDx) * HZ;
-        const alpha = Math.abs(optVx - BossAI.estVx) > 6.0 ? 0.9 : 0.75;
-        BossAI.estVx = BossAI.estVx * (1.0 - alpha) + optVx * alpha;
-      } else {
-        // Open-sky dead reckoning from estimated tilt & RPM
-        const vUp = BossAI.estVx * Math.sin(BossAI.estTilt) - BossAI.estVy * Math.cos(BossAI.estTilt);
-        const lift = (BossAI.estRpm * 0.2 - vUp) * 200.0;
-        const fx = Math.sin(BossAI.estTilt) * lift - BossAI.estVx * 0.01 * MASS;
-        BossAI.estVx += fx / MASS;
-        // Fuse fair smoke-trail optical flow when dead reckoning diverges (e.g. after unseen bounce!)
-        const smokeVx = BossAI._estimateSmokeVx(state);
-        if (smokeVx !== null) {
-          const err = Math.abs(smokeVx - BossAI.estVx);
-          if (err > 10.0) {
-            BossAI.estVx = BossAI.estVx * 0.5 + smokeVx * 0.5;
+      // 4. Delayed horizontal velocity estimator (ZERO access to hidden pod.x when in open sky!)
+      if (!teleported) {
+        if (pod.x !== null && BossAI.prevX !== null) {
+          BossAI.obsVx = (pod.x - BossAI.prevX) * HZ;
+        } else if (state.visibleBoss && state.visibleBoss.dx !== null && BossAI.prevBossDx !== null) {
+          const optVx = -(state.visibleBoss.dx - BossAI.prevBossDx) * HZ;
+          const alpha = Math.abs(optVx - BossAI.obsVx) > 6.0 ? 0.9 : 0.75;
+          BossAI.obsVx = BossAI.obsVx * (1.0 - alpha) + optVx * alpha;
+        } else {
+          BossAI.obsVx = tmp.vx;
+          const smokeVx = BossAI._estimateSmokeVx(state);
+          if (smokeVx !== null) {
+            const err = Math.abs(smokeVx - BossAI.obsVx);
+            if (err > 10.0) {
+              BossAI.obsVx = BossAI.obsVx * 0.5 + smokeVx * 0.5;
+            }
           }
         }
       }
+      BossAI.prevX = pod.x;
     }
-    BossAI.prevX = pod.x;
+
+    // 4b. Fair Motor Forward Prediction (Efference Copy):
+    //     Forward-simulate our OWN finger inputs from the last delayTicks ticks starting from
+    //     the delayed observation (t - delayTicks) -> prevents 150ms self-steering oscillation!
+    //     (Has ZERO access to external world events until they arrive after the reaction delay.)
+    const pred = {
+      tilt: BossAI.obsTilt,
+      rpm: BossAI.obsRpm,
+      vx: BossAI.obsVx,
+      vy: BossAI.obsVy,
+      x: 0.0,
+      y: pod.y
+    };
+    const stepsToPredict = Math.min(delayTicks, BossAI.cmdHistory.length);
+    const startIdx = BossAI.cmdHistory.length - stepsToPredict;
+    for (let i = startIdx; i < BossAI.cmdHistory.length; i++) {
+      BossAI._stepOwnPhysics(pred, BossAI.cmdHistory[i], pod.onGround && pred.y >= -0.4);
+    }
+    BossAI.estTilt = pred.tilt;
+    BossAI.estRpm = pred.rpm;
+    BossAI.estVx = pred.vx;
+    BossAI.estVy = pred.vy;
+    BossAI.estY = pred.y;
+    BossAI.predDeltaX = pred.x;
+    BossAI.predDeltaY = pred.y - pod.y;
 
     // 5. Infer arena bounds strictly from fair cues (Red Arrow & Gray Ceiling!)
     if (state.sky.planetsDefeated > BossAI.lastDefeatedCount) {
@@ -825,8 +953,15 @@ const BossAI = {
     // - Self-correct estAreaBot downward anytime we observe Red Arrow still active below it!
     if (state.redArrowAngle !== null) {
       BossAI.inZoneMemory = true;
+      if (isFreshObs && BossAI.prevObsArrowAngle !== null) {
+        const dAng = BossAI._shortestAngleDiff(BossAI.prevObsArrowAngle, state.redArrowAngle);
+        BossAI.arrowOmega = BossAI.arrowOmega * 0.55 + (dAng * HZ) * 0.45;
+      } else if (isFreshObs) {
+        BossAI.arrowOmega = 0.0;
+      }
+      if (isFreshObs) BossAI.prevObsArrowAngle = state.redArrowAngle;
       BossAI.lastArrowAngle = state.redArrowAngle;
-      if (BossAI.offZoneOnScreenTicks >= 3 && pod.onScreen && !state.ceilingVisible && BossAI.estVy < 0.0) {
+      if (BossAI.offZoneOnScreenTicks >= 3 && pod.onScreen && !state.ceilingVisible && BossAI.obsVy < 0.0) {
         const candidate = Math.ceil(pod.y);
         if (BossAI.estAreaTop === null || candidate >= BossAI.estAreaTop + 40.0) {
           BossAI.estAreaBot = candidate;
@@ -840,13 +975,16 @@ const BossAI = {
     } else if (state.visibleBoss && !state.visibleBoss.dead) {
       BossAI.inZoneMemory = true;
       BossAI.offZoneOnScreenTicks = 0;
+      if (isFreshObs) { BossAI.prevObsArrowAngle = null; BossAI.arrowOmega *= 0.8; }
     } else if (podWellInside || state.groundVisible) {
       // Confirmed well inside viewport (or near ground): not in boss zone
       BossAI.inZoneMemory = false;
       BossAI.offZoneOnScreenTicks++;
+      if (isFreshObs) { BossAI.prevObsArrowAngle = null; BossAI.arrowOmega = 0.0; }
     } else if (!pod.onScreen) {
       // Pod went off-screen -> do NOT treat the next on-screen arrow sight as the exact arena floor!
       BossAI.offZoneOnScreenTicks = 0;
+      if (isFreshObs) BossAI.arrowOmega *= 0.9;
     }
 
     // Track rams strictly from visible boss HP bar (or dead state)
@@ -897,6 +1035,8 @@ const BossAI = {
     }
     const cmd = { up, down, left, right };
     BossAI.lastCmd = cmd;
+    BossAI.cmdHistory.push(cmd);
+    if (BossAI.cmdHistory.length > 40) BossAI.cmdHistory.shift();
     api.setControl(cmd);
   },
 
@@ -908,23 +1048,27 @@ const BossAI = {
       BossAI._emitCtrl(api, 0, safeRpm, safeRpm === 0 && !pod.onGround);
       return false;
     }
-    const dx = targetX - pod.x;
+    const estX = pod.x + BossAI.predDeltaX;
+    const estY = BossAI.estY;
+    const dx = targetX - estX;
     if (Math.abs(dx) < 0.35 && pod.onGround) {
-      BossAI.lastCmd = { up: false, down: false, left: false, right: false };
-      api.setControl(BossAI.lastCmd);
+      const idle = { up: false, down: false, left: false, right: false };
+      BossAI.lastCmd = idle;
+      BossAI.cmdHistory.push(idle);
+      api.setControl(idle);
       return true;
     }
     const wantY = Math.abs(dx) > 1.5 ? -2.8 : -0.25;
     const maxVx = Math.abs(dx) > 12 ? 32 : 14;
     const maxTilt = Math.abs(dx) > 6 ? 0.95 : 0.45;
     const desVx = M.confine(dx * 2.0, -maxVx, maxVx);
-    const desVy = M.confine((wantY - pod.y) * 2.5, -8, 8);
+    const desVy = M.confine((wantY - estY) * 2.5, -8, 8);
     const tilt = M.confine((desVx - BossAI.estVx) * 0.08, -maxTilt, maxTilt);
     // Compensate for BOTH 1/cos(tilt) AND propeller inflow vUp = vx*sin(tilt) - vy*cos(tilt)!
     const cosT = Math.max(0.4, Math.cos(BossAI.estTilt));
     const vUpNow = BossAI.estVx * Math.sin(BossAI.estTilt) - BossAI.estVy * cosT;
     const hoverRpm = (27.0 / cosT) + Math.max(0.0, vUpNow / 0.2);
-    const rpm = (Math.abs(dx) < 0.8 && pod.y > -1.0)
+    const rpm = (Math.abs(dx) < 0.8 && estY > -1.0)
       ? 0
       : M.confine(hoverRpm + (BossAI.estVy - desVy) * 14.0, 0, 260);
     BossAI._emitCtrl(api, tilt, rpm, rpm === 0 && !pod.onGround);
@@ -939,10 +1083,16 @@ const BossAI = {
     const REPAIR_X = 50.5;
     const SHOP_X = 80.5;
 
+    const delayTicks = api && api.getReactionDelayTicks ? api.getReactionDelayTicks() : 0;
+
     if (BossAI.resupplyStage === "WARP") {
       if (state.pod.y > -20) {
         // Skip MaintenancePlant detour unless HP is very low (we have billions of $ for First Aids!)
         BossAI.resupplyStage = state.hp < 450 ? "REPAIR" : "SHOP";
+        return;
+      }
+      if (BossAI.warpCooldown > 0) {
+        BossAI._emitCtrl(api, 0, 0, true);
         return;
       }
       if (state.items.anyDoor > 0) {
@@ -951,9 +1101,11 @@ const BossAI = {
           BossAI._emitCtrl(api, 0, 0, true);
           return;
         }
-        BossAI.lastCmd = { up: false, down: false, left: false, right: false };
+        const idle = { up: false, down: false, left: false, right: false };
+        BossAI.lastCmd = idle;
+        BossAI.cmdHistory.push(idle);
         api.releaseAll();
-        api.useAnyDoor();
+        if (api.useAnyDoor()) BossAI.warpCooldown = delayTicks + 15;
       } else {
         BossAI.resupplyStage = null;
       }
@@ -964,14 +1116,18 @@ const BossAI = {
       if (state.openStation && state.openStation.name === "MaintenancePlant") {
         if (state.hp < state.maxHp - 1 && BossAI.shopCooldown === 0) {
           api.clickOpenStationButton("Full\r\nRepair");
-          BossAI.shopCooldown = 8;
-        } else if (BossAI.shopCooldown === 0) {
+          BossAI.shopCooldown = delayTicks + 8;
+        } else if (BossAI.shopCooldown === 0 && BossAI.exitCooldown === 0) {
           api.exitStation();
+          BossAI.exitCooldown = delayTicks + 6;
           BossAI.resupplyStage = "SHOP";
         }
         return;
       }
-      if (state.inStation) { api.exitStation(); return; }
+      if (state.inStation) {
+        if (BossAI.exitCooldown === 0) { api.exitStation(); BossAI.exitCooldown = delayTicks + 6; }
+        return;
+      }
       BossAI._flyToSurfaceX(state, api, REPAIR_X);
       return;
     }
@@ -980,49 +1136,67 @@ const BossAI = {
       if (state.openStation && state.openStation.name === "GroceryStore") {
         if (state.openStation.scrollBasis < 200 && BossAI.shopCooldown === 0) {
           api.clickOpenStationButton("Page Down");
-          BossAI.shopCooldown = 12;
+          BossAI.shopCooldown = delayTicks + 12;
           return;
         }
-        // Stock up generously when wealthy to minimize resupply trips!
+        // Stock up generously when wealthy to minimize resupply trips (account for in-flight buys!)
         const buyTarget = state.sky.planetsDefeated >= 8 ? 115 : (state.sky.planetsDefeated >= 5 ? 105 : 95);
-        if (state.items.firstAid < buyTarget && state.money >= state.openStation.firstAidPrice && BossAI.shopCooldown === 0) {
-          api.clickOpenStationButton("First Aid");
-          BossAI.shopCooldown = 2;
+        const expectedAids = state.items.firstAid + BossAI.pendingBuys.length;
+        if (expectedAids < buyTarget && state.money >= state.openStation.firstAidPrice && BossAI.shopCooldown === 0) {
+          if (api.clickOpenStationButton("First Aid")) {
+            BossAI.pendingBuys.push(delayTicks + 2);
+            BossAI.shopCooldown = 2;
+          }
           return;
         }
-        if (BossAI.shopCooldown === 0) {
+        if (BossAI.shopCooldown === 0 && BossAI.pendingBuys.length === 0 && BossAI.exitCooldown === 0) {
           api.exitStation();
+          BossAI.exitCooldown = delayTicks + 6;
           BossAI.resupplyStage = null;
           BossAI.resupplies++;
         }
         return;
       }
-      if (state.inStation) { api.exitStation(); return; }
+      if (state.inStation) {
+        if (BossAI.exitCooldown === 0) { api.exitStation(); BossAI.exitCooldown = delayTicks + 6; }
+        return;
+      }
       BossAI._flyToSurfaceX(state, api, SHOP_X);
     }
   },
 
   step(state, api) {
     if (state.paused) return;
-    BossAI._updateEstimator(state);
+    BossAI._updateEstimator(state, api);
+    const delayTicks = api && api.getReactionDelayTicks ? api.getReactionDelayTicks() : 0;
 
     const pod = state.pod;
     const inBossZone = state.redArrowAngle !== null ||
                        (state.visibleBoss !== null && !state.visibleBoss.dead) ||
                        BossAI.inZoneMemory;
 
-    // 1. Always keep survival healing & refueling active (even while braking for WARP!)
+    // 1. Always keep survival healing & refueling active (account for in-flight heals during reaction delay!)
     // Note: First Aid heals +50 HP, so healing at maxHp - 50 wastes zero HP!
     if (!state.inStation) {
       const hardBoss = state.sky.planetsDefeated >= 6; // Uranus, Neptune, Pluto (heavy missile bursts)
       const healAt = inBossZone
         ? (hardBoss ? state.maxHp - 25 : state.maxHp - 50)
         : Math.min(state.maxHp - 50, 800);
-      if (state.hp <= healAt && state.items.firstAid > 0) {
-        if (api.useFirstAid()) BossAI.firstAidsUsed++;
+      const expectedHp = state.hp + BossAI.pendingAids.length * 50.0;
+      const expectedAidsLeft = state.items.firstAid - BossAI.pendingAids.length;
+      if (expectedHp <= healAt && expectedAidsLeft > 0) {
+        if (api.useFirstAid()) {
+          BossAI.firstAidsUsed++;
+          BossAI.pendingAids.push(delayTicks + 2);
+        }
       }
-      if (state.fuel < Math.min(state.maxFuel - 50, 350) && state.items.barrel > 0) {
-        if (api.useBarrel()) BossAI.barrelsUsed++;
+      const expectedFuel = state.fuel + BossAI.pendingBarrels.length * 50.0;
+      const expectedBarrelsLeft = state.items.barrel - BossAI.pendingBarrels.length;
+      if (expectedFuel < Math.min(state.maxFuel - 50, 350) && expectedBarrelsLeft > 0) {
+        if (api.useBarrel()) {
+          BossAI.barrelsUsed++;
+          BossAI.pendingBarrels.push(delayTicks + 2);
+        }
       }
     }
 
@@ -1031,7 +1205,7 @@ const BossAI = {
       return;
     }
     if (state.inStation) {
-      api.exitStation();
+      if (BossAI.exitCooldown === 0) { api.exitStation(); BossAI.exitCooldown = delayTicks + 6; }
       return;
     }
 
@@ -1109,20 +1283,21 @@ const BossAI = {
 
     // 5. FAIR BOUNDARY GUARDS (strictly from Altimeter, visible gray ceiling, and visible side border!)
     const hasExactBoss = state.visibleBoss && state.visibleBoss.dx !== null;
-    const predY = pod.y + BossAI.estVy * 0.65;
+    const curY = BossAI.estY;
+    const predY = curY + BossAI.estVy * 0.65;
     const knownTop = (state.ceilingVisible && state.ceilingRelY !== null)
       ? (pod.y + state.ceilingRelY)
       : BossAI.estAreaTop;
 
     // Ceiling guard (HIGHEST priority): prevent slamming or scraping the gray ceiling!
     if (knownTop !== null) {
-      if (pod.y < knownTop + 5.0 && BossAI.estVy < 4.0) {
+      if (curY < knownTop + 5.0 && BossAI.estVy < 4.0) {
         BossAI.phase = "GUARD_TOP";
         const pointingDown = Math.abs(BossAI._shortestAngleDiff(BossAI.estTilt, Math.PI)) < 0.7;
         BossAI._emitCtrl(api, Math.PI, pointingDown ? 300 : 0, !pointingDown);
         return;
       }
-      if ((predY < knownTop + 11.0 || pod.y < knownTop + 8.0) && BossAI.estVy < -8.0) {
+      if ((predY < knownTop + 11.0 || curY < knownTop + 8.0) && BossAI.estVy < -8.0) {
         BossAI.phase = "GUARD_TOP";
         const alignedDown = Math.abs(BossAI._shortestAngleDiff(BossAI.estTilt, Math.PI)) < 0.8;
         BossAI._emitCtrl(api, Math.PI, alignedDown ? 380 : 120);
@@ -1133,7 +1308,7 @@ const BossAI = {
     // Floor guard: NEVER fall below the altitude where Red Arrow appeared (resets boss HP to 500!)
     const botMargin = (hasExactBoss && state.visibleBoss.dy > 0) ? 3.5 : 6.0;
     if (BossAI.estAreaBot !== null &&
-        ((BossAI.estVy > 0.0 && predY > BossAI.estAreaBot - botMargin) || pod.y > BossAI.estAreaBot - 5.0)) {
+        ((BossAI.estVy > 0.0 && predY > BossAI.estAreaBot - botMargin) || curY > BossAI.estAreaBot - 5.0)) {
       BossAI.phase = "GUARD_BOT";
       const a = state.redArrowAngle !== null ? state.redArrowAngle : BossAI.lastArrowAngle;
       const tilt = a !== null ? M.confine(Math.sin(a) * 0.35, -0.35, 0.35) : 0.0;
@@ -1158,21 +1333,38 @@ const BossAI = {
     }
 
     // 6. Compute fair unit direction (ux, uy) toward boss:
-    //    - From on-screen boss (dx, dy) if both boss & pod are on screen
-    //    - Otherwise STRICTLY from the Red Arrow angle (or last observed arrow during brief off-screen dash)!
+    //    - From on-screen boss (dx, dy) compensated for our OWN forward displacement over delayTicks
+    //      (clamped so forward-projection never flips 180 deg backward just before impact!)
+    //    - Otherwise STRICTLY from the Red Arrow angle (or last observed arrow during brief blind dash)!
     let ux, uy, dist = 30.0;
     if (hasExactBoss) {
-      dist = Math.hypot(state.visibleBoss.dx, state.visibleBoss.dy) || 1.0;
-      ux = state.visibleBoss.dx / dist;
-      uy = state.visibleBoss.dy / dist;
+      const rawDx = state.visibleBoss.dx;
+      const rawDy = state.visibleBoss.dy;
+      const rawDist = Math.hypot(rawDx, rawDy) || 1.0;
+      const adjDx = rawDx - BossAI.predDeltaX;
+      const adjDy = rawDy - BossAI.predDeltaY;
+      const adjDist = Math.hypot(adjDx, adjDy);
+      if (adjDx * rawDx + adjDy * rawDy > 0.0 && adjDist > 1.5) {
+        dist = adjDist;
+        ux = adjDx / adjDist;
+        uy = adjDy / adjDist;
+      } else {
+        dist = rawDist;
+        ux = rawDx / rawDist;
+        uy = rawDy / rawDist;
+      }
     } else {
       const a = state.redArrowAngle !== null ? state.redArrowAngle : BossAI.lastArrowAngle;
       if (a === null) {
         BossAI._emitCtrl(api, 0, 140);
         return;
       }
-      ux = Math.sin(a);
-      uy = -Math.cos(a);
+      // Fair angular-rate lead: project delayed Red Arrow forward by arrowOmega * delaySec
+      const delaySec = delayTicks / CONST.UpdateFrequency;
+      const lead = M.confine(BossAI.arrowOmega * delaySec, -0.45, 0.45);
+      const aPred = a + lead;
+      ux = Math.sin(aPred);
+      uy = -Math.cos(aPred);
     }
 
     // Fair visible-missile-cloud burst guard: if slow (<22 blk/s) near a dense on-screen
