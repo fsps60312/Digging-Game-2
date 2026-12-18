@@ -254,10 +254,17 @@ vm.runInContext(`
   if (st.visibleBullets.length < 1) throw new Error("Fairness: on-screen bullet should be visible");
   if (st.visibleSmoke.length < 1) throw new Error("Fairness: on-screen smoke puff should be visible");
 
-  // Run Fair BossAI for a brief tick burst via DG2Agent
-  DG2Agent.startBossAI();
+  // Run Fair BossAI and verify toggleBossAI() turns BOTH on and off cleanly (and releases keys)
+  DG2Agent.toggleBossAI();
+  if (!DG2Agent._bossAIActive || !DG2Agent.isActive()) throw new Error("toggleBossAI() failed to activate BossAI");
   for (let i = 0; i < 60; i++) Game.ProcessStep();
-  DG2Agent.stopBossAI();
+  DG2Agent.toggleBossAI();
+  if (DG2Agent._bossAIActive || DG2Agent.isActive()) throw new Error("toggleBossAI() failed to deactivate BossAI");
+  Game.ProcessStep(); // process released keys
+  if (PublicVariables.KeyPressed[Keys.Up] || PublicVariables.KeyPressed[Keys.Down] ||
+      PublicVariables.KeyPressed[Keys.Left] || PublicVariables.KeyPressed[Keys.Right]) {
+    throw new Error("toggleBossAI() left directional keys stuck after deactivation");
+  }
   Game.RenderFrame();
   // Defeat Mercury
   Sky.PLANETS[0].BLOOD = 0;

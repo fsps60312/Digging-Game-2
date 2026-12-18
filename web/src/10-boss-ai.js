@@ -313,8 +313,9 @@ const DG2Agent = {
 
   startBossAI() {
     BossAI.reset();
-    DG2Agent._bossAIActive = true;
     DG2Agent.attach((state, api) => BossAI.step(state, api), "BossAI");
+    DG2Agent._bossAIActive = true;
+    if (DG2Agent._onStatusChange) DG2Agent._onStatusChange();
     Win8Message.Add("Fair Boss AI Activated", Color.fromArgb(128, 0, 180, 255));
   },
 
