@@ -36,7 +36,7 @@ Files are concatenated in strict numeric order inside a single IIFE by `web/buil
 | `03-sound.js` | `Sound.cs` | Web Audio API SFX pool + streaming `<audio>` BGM with 3s crossfades, DirectSound dB-to-gain mapping, browser autoplay unlock, throttled SFX preloader |
 | `04-types.js` | `Types/{Objects,Effect,Clod,Explode,Fume,ImpactEffect,DelayAction,Pod Message,Win8Message,MyPicture,MyButton}.cs`, `Game Frame/Arrow.cs` | Drawable base classes, particle effects, floating & Win8 notifications, UI controls |
 | `05-core.js` | `Game Frame/{Statistics,Money,OreStorage,Gas Gauge,Health}.cs`, `Altimeter.cs`, `Public Variables.cs`, `AI_Controler.cs` | HUD gauges, input event queues, `N`/`B`/`O` toggles, A* auto-miner `AI_Controler` |
-| `06-world.js` | `Game Frame/{Block,Background}.cs`, `Game Frame/Pod Frame/{Drill,Propel,Pod}.cs`, `Picture/Block/The Map.txt` | Terrain generation, 16 blocks, digging & speed-up, Natural Gas, lava, Earthquake `余柏成BURNEY` diamond refill, Pod physics/folding/crash impulse, camera & overlays |
+| `06-world.js` | `Game Frame/{Block,Background}.cs`, `Game Frame/Pod Frame/{Drill,Propel,Pod}.cs`, `Picture/Block/The Map.txt` | Terrain generation, 16 blocks, digging & speed-up, Natural Gas, lava, Earthquake `余柏序BURNEY` diamond refill, Pod physics/folding/crash impulse, camera & overlays |
 | `07-stations.js` | `Types/{Station,UpgradeInfo}.cs`, `Game Frame/Station Frame/*.cs`, `Picture/Station/*/Layout Settings.txt` | All 7x9 upgrades & unlock requirements, embedded layout configs, all 5 surface stations (`Gas Station`, `Ore Processing Zone`, `Maintenance Plant`, `Grocery Store`, `Upgrade Plant`) |
 | `08-sky.js` | `Types/Planet.cs`, `Game Frame/Sky Frame/*.cs`, `Game Frame/Sky Frame/Weapon Frame/*.cs` | Sun/Moon day-night orbit, all 9 boss planets (`Mercury`–`Pluto`), all weapon & bullet/missile/flame classes |
 | `09-game.js` | `Game Frame/{Game,Game Saver}.cs`, `MyForm.cs`, `Resources/GoodByeInformation.txt` | Fixed 60 Hz `requestAnimationFrame` loop, `localStorage` + Windows `Save.sav` import/export, GoodBye screen & clipboard easter egg, DOM/toolbar wiring |
@@ -46,7 +46,7 @@ Files are concatenated in strict numeric order inside a single IIFE by `web/buil
 ## 3. Critical Blogspot (`blogspot.com`) Pitfalls
 
 1. **Pure 7-bit ASCII inside `<script>` is mandatory.**
-   - Blogger's HTML serializer converts raw non-ASCII characters (such as `↑`, `↓`, `←`, `→`, `∞`, `微軟正黑體`, `余柏成`, `鑽礦遊戲2`) into HTML numeric entities (`&#8593;`) even inside `<script>` tags.
+   - Blogger's HTML serializer converts raw non-ASCII characters (such as `↑`, `↓`, `←`, `→`, `∞`, `微軟正黑體`, `余柏序`, `鑽礦遊戲2`) into HTML numeric entities (`&#8593;`) even inside `<script>` tags.
    - `web/build.js` (`compactJs`) converts all characters `> 0x7F` to `\uXXXX` JS Unicode escapes.
    - `web/test_verify.js` asserts `!/[^\x00-\x7F]/.test(script)` on `web/blogspot-post.html`. **Never remove this escape step or test.**
 2. **Keep the `//<![CDATA[ ... //]]>` wrapper** around `<script>` in `web/blogspot-post.html` so Blogger's XML/HTML parser never corrupts `<`, `>`, or `&`.
@@ -91,4 +91,4 @@ Files are concatenated in strict numeric order inside a single IIFE by `web/buil
 - **Binary `.sav` compatibility**: `Game_Saver` (`09-game.js`) + `Encoder.encodeBytes`/`decodeBytes` (`01-utils.js`) match the original Windows `Save.sav` format (UTF-8 version-3 string delimited by `CONST.FILLMARK0..3`, XOR-chained bytes). Keep `web/test_verify.js` passing against `鑽礦遊戲2/bin/Debug/{Save,SaveEarthquake,SaveMoney}.sav`.
 - **Surface station X positions**: Gas Station `20`, Ore Processing Zone `35`, Maintenance Plant `50`, Upgrade Plant `65`, Grocery Store `80`.
 - **No double-processing station controls**: `GroceryItem` instances are added to `this.CONTROLS` so `Station.Process()` already calls `.Process()` on them; do not loop `this.ITEMS` to call `.Process()` again in `Grocery_Store_Type.Process()`.
-- **Earthquake Easter egg**: When `Block.NullPtr === Block.Width * Block.Height` and the player enters any station, `Game.EARTHQUAKE` ramps to `1.0`, `Block.Height` increases by `100`, and `Block.MAP` regenerates diamonds in the `THE_MAP_LINES` (`余柏成BURNEY`) pattern.
+- **Earthquake Easter egg**: When `Block.NullPtr === Block.Width * Block.Height` and the player enters any station, `Game.EARTHQUAKE` ramps to `1.0`, `Block.Height` increases by `100`, and `Block.MAP` regenerates diamonds in the `THE_MAP_LINES` (`余柏序BURNEY`) pattern.

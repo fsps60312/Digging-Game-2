@@ -6,7 +6,7 @@
 const GOODBYE_INFO =
   "Hello, Hope You Like this Game\r\n" +
   "I'm the Creator, Thanks for Playing :)\r\n" +
-  "Name : 余柏成(Burney)\r\n" +
+  "Name : 余柏序(Burney)\r\n" +
   "Email : fsps60312@yahoo.com.tw\r\n" +
   "Cellphone : 0919508359\r\n" +
   "Facebook : https://www.facebook.com/fsps60312\r\n" +
