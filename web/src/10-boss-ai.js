@@ -22,6 +22,11 @@ const DG2Agent = {
   _tapPulse: {},
   _bossAIActive: false,
   _onStatusChange: null,
+  _showOverlay: true,
+  _lastState: null,
+  _actionFlash: { aid: 0, barrel: 0, door: 0, esc: 0, click: 0 },
+  _lastActionText: "",
+  _lastActionTimer: 0,
 
   // ---- Screen-Space Visibility Helpers ----
   _toScreen(worldX, worldY) {
@@ -46,8 +51,8 @@ const DG2Agent = {
     const camY = Background.POS.Y;
 
     const podScreen = DG2Agent._toScreen(Pod.POS.X, Pod.POS.Y);
-    const podOnScreen = podScreen.x >= -20 && podScreen.x <= W + 20 &&
-                        podScreen.y >= -20 && podScreen.y <= H + 20;
+    const podOnScreen = podScreen.x >= -10 && podScreen.x <= W + 10 &&
+                        podScreen.y >= -10 && podScreen.y <= H + 10;
 
     // Border is visible when camera is clamped at left (7.5) or right (Width - 7.5) edge
     const xRange = Background.X_Range;
@@ -74,7 +79,8 @@ const DG2Agent = {
     for (const planet of Sky.PLANETS) {
       if (planet.ARROW && planet.ARROW._ACTIVE) {
         const aloc = Pod.POS.add(planet.ARROW.GetLOC());
-        if (DG2Agent._isOnScreen(aloc.X, aloc.Y, 20)) {
+        // Arrow center must be strictly inside [0, W] x [0, H] (invisible when Pod is near an edge and arrow points outside!)
+        if (DG2Agent._isOnScreen(aloc.X, aloc.Y, 0)) {
           redArrowAngle = planet.ARROW.ANGLE;
         }
       }
@@ -259,15 +265,40 @@ const DG2Agent = {
     return true;
   },
 
-  useFirstAid() { return DG2Agent.tapKey(Keys.D4); },
-  useBarrel() { return DG2Agent.tapKey(Keys.D3); },
-  useAnyDoor() { return DG2Agent.tapKey(Keys.D5); },
-  exitStation() { return DG2Agent.tapKey(Keys.Escape); },
+  _recordAction(kind, label) {
+    if (kind && DG2Agent._actionFlash[kind] !== undefined) {
+      DG2Agent._actionFlash[kind] = 28;
+    }
+    DG2Agent._lastActionText = label;
+    DG2Agent._lastActionTimer = 90;
+  },
+
+  useFirstAid() {
+    const ok = DG2Agent.tapKey(Keys.D4);
+    if (ok) DG2Agent._recordAction("aid", "Tap [4] First Aid");
+    return ok;
+  },
+  useBarrel() {
+    const ok = DG2Agent.tapKey(Keys.D3);
+    if (ok) DG2Agent._recordAction("barrel", "Tap [3] Fuel Barrel");
+    return ok;
+  },
+  useAnyDoor() {
+    const ok = DG2Agent.tapKey(Keys.D5);
+    if (ok) DG2Agent._recordAction("door", "Tap [5] Any Door");
+    return ok;
+  },
+  exitStation() {
+    const ok = DG2Agent.tapKey(Keys.Escape);
+    if (ok) DG2Agent._recordAction("esc", "Tap [Esc] Exit Station");
+    return ok;
+  },
 
   clickStationControl(stationObj, controlName) {
     if (!stationObj || !stationObj.CONTROLS[controlName]) return false;
     const pt = stationObj.CONTROLS[controlName].AvailableClickPoint();
     PublicVariables.SendMouseClick(pt);
+    DG2Agent._recordAction("click", "Click \"" + String(controlName).replace(/\r?\n/g, " ") + "\"");
     return true;
   },
 
@@ -306,8 +337,13 @@ const DG2Agent = {
     DG2Agent._agentFn = null;
     DG2Agent._agentName = null;
     DG2Agent._bossAIActive = false;
+    DG2Agent._lastState = null;
+    DG2Agent._lastActionText = "";
+    DG2Agent._lastActionTimer = 0;
     if (DG2Agent._onStatusChange) DG2Agent._onStatusChange();
   },
+
+  setOverlay(enabled) { DG2Agent._showOverlay = !!enabled; },
 
   isActive() { return DG2Agent._agentFn !== null; },
 
@@ -340,14 +376,207 @@ const DG2Agent = {
         if (DG2Agent._tapPulse[k] === 0) DG2Agent._injectKey(k, false);
       }
     }
+    for (const k of Object.keys(DG2Agent._actionFlash)) {
+      if (DG2Agent._actionFlash[k] > 0) DG2Agent._actionFlash[k]--;
+    }
+    if (DG2Agent._lastActionTimer > 0) DG2Agent._lastActionTimer--;
     if (!DG2Agent._agentFn) return;
     if (Game.GAME_OVERED !== null) {
       DG2Agent.releaseAll();
       return;
     }
     const state = DG2Agent.getState();
+    DG2Agent._lastState = state;
     DG2Agent._agentFn(state, DG2Agent);
     PublicVariables.Preprocess_KeyMouseEvents();
+  },
+
+  // ---- On-Canvas Fair AI Action Overlay ----
+  DrawOverlay(bac) {
+    if (!DG2Agent._showOverlay || !DG2Agent.isActive()) return;
+    const ctx = bac.ctx;
+    const st = DG2Agent._lastState;
+    const isBossAI = DG2Agent._bossAIActive;
+    const H = bac.Height;
+
+    ctx.save();
+
+    // 1. Subtle on-canvas tactical vectors (strictly from fair state + BossAI estimator!)
+    if (st && isBossAI && !st.inStation) {
+      // Target reticle around visible on-screen boss
+      if (st.visibleBoss && !st.visibleBoss.dead) {
+        const vb = st.visibleBoss;
+        const rPx = vb.radius * Block.Size.Width + 6;
+        ctx.save();
+        ctx.strokeStyle = "rgba(255, 190, 40, 0.85)";
+        ctx.lineWidth = 2;
+        if (ctx.setLineDash) ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.arc(vb.screenX, vb.screenY, rPx, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Highlight close visible missiles that the burst-guard monitors
+      if (st.visibleBullets && st.visibleBullets.length > 0) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(255, 95, 60, 0.75)";
+        ctx.lineWidth = 1.5;
+        for (const b of st.visibleBullets) {
+          if (b.type === WeaponType.Missile && b.dx !== null && Math.hypot(b.dx, b.dy) < 5.5) {
+            ctx.beginPath();
+            ctx.arc(b.screenX, b.screenY, 10, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
+      // Target tilt vector (cyan) & estimated velocity vector (lime) anchored on visible Pod
+      if (st.pod.onScreen && st.pod.screenX !== null) {
+        const px = st.pod.screenX;
+        const py = st.pod.screenY;
+
+        // Estimated velocity vector (lime)
+        const evx = BossAI.estVx;
+        const evy = BossAI.estVy;
+        const evMag = Math.hypot(evx, evy);
+        if (evMag > 1.5) {
+          const scale = Math.min(62, evMag * 1.4) / evMag;
+          ctx.save();
+          ctx.strokeStyle = "rgba(80, 255, 140, 0.85)";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(px + evx * scale, py + evy * scale);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Target steering tilt vector (cyan dashed)
+        if (BossAI.lastTargetTilt !== null) {
+          const tx = Math.sin(BossAI.lastTargetTilt) * 44;
+          const ty = -Math.cos(BossAI.lastTargetTilt) * 44;
+          ctx.save();
+          ctx.strokeStyle = "rgba(0, 225, 255, 0.9)";
+          ctx.lineWidth = 2;
+          if (ctx.setLineDash) ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(px + tx, py + ty);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    // 2. Flat bottom HUD strip with transparent background & shadowed text (no big rectangle!)
+    const W = bac.Width;
+    ctx.globalAlpha = 1.0;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+
+    const drawShadowText = (text, x, y, color, font = "bold 11px monospace", align = "left") => {
+      ctx.font = font;
+      ctx.textAlign = align;
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "rgba(0, 0, 0, 0.85)";
+      ctx.fillText(text, x + 1, y + 1);
+      ctx.fillStyle = color;
+      ctx.fillText(text, x, y);
+    };
+
+    const drawMiniKey = (x, y, w, h, label, active, activeBg = "#22d3ee", activeFg = "#04121c") => {
+      if (active) {
+        ctx.fillStyle = activeBg;
+        ctx.fillRect(x, y, w, h);
+      }
+      ctx.strokeStyle = active ? activeBg : "rgba(210, 230, 250, 0.45)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.rect(x + 0.5, y + 0.5, w - 1, h - 1);
+      ctx.stroke();
+      const midX = x + w * 0.5;
+      const midY = y + h * 0.5 + 0.5;
+      if (active) {
+        ctx.font = "bold 10px monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = activeFg;
+        ctx.fillText(label, midX, midY);
+      } else {
+        drawShadowText(label, midX, midY, "rgba(220, 235, 250, 0.78)", "bold 10px monospace", "center");
+      }
+    };
+
+    const phase = isBossAI ? (BossAI.phase || "IDLE") : "ACTIVE";
+    let phaseColor = "#7ce8ff";
+    if (phase === "PILEDRIVE") phaseColor = "#ff6b6b";
+    else if (phase === "CHASE_ARROW") phaseColor = "#ffd166";
+    else if (phase === "BREAKOUT") phaseColor = "#e879f9";
+    else if (phase.startsWith("GUARD")) phaseColor = "#fb923c";
+    else if (phase.startsWith("RESUPPLY")) phaseColor = "#4ade80";
+    else if (phase === "VICTORY") phaseColor = "#34d399";
+
+    // Two slim rows neatly inside [H - 36, H - 4]:
+    // Row 1 (center y = H - 27): Phase | Inline Keys [L][U][D][R] | Action flashes | Right-aligned action/stats
+    // Row 2 (center y = H - 10): Fair estimator & perception telemetry
+    const row1Y = H - 27;
+    const row2Y = H - 10;
+    let cx = 10;
+
+    const phaseLabel = "AI:" + phase;
+    ctx.font = "bold 12px monospace";
+    drawShadowText(phaseLabel, cx, row1Y, phaseColor, "bold 12px monospace", "left");
+    const phaseW = ctx.measureText(phaseLabel).width;
+    cx += Math.max(122, Math.ceil(phaseW) + 12);
+
+    // Flat inline directional keys
+    const keyH = 14;
+    const keyY = Math.round(row1Y - keyH * 0.5);
+    drawMiniKey(cx,      keyY, 16, keyH, "L", DG2Agent._held[Keys.Left],  "#22d3ee");
+    drawMiniKey(cx + 18, keyY, 16, keyH, "U", DG2Agent._held[Keys.Up],    "#22d3ee");
+    drawMiniKey(cx + 36, keyY, 16, keyH, "D", DG2Agent._held[Keys.Down],  "#f59e0b");
+    drawMiniKey(cx + 54, keyY, 16, keyH, "R", DG2Agent._held[Keys.Right], "#22d3ee");
+    cx += 78;
+
+    // Inline discrete action flash chips
+    drawMiniKey(cx,       keyY, 30, keyH, "AID",  DG2Agent._actionFlash.aid > 0,    "#22c55e");
+    drawMiniKey(cx + 33,  keyY, 34, keyH, "FUEL", DG2Agent._actionFlash.barrel > 0, "#eab308");
+    drawMiniKey(cx + 70,  keyY, 34, keyH, "DOOR", DG2Agent._actionFlash.door > 0,   "#c084fc", "#0b0414");
+    drawMiniKey(cx + 107, keyY, 28, keyH, "ESC",  DG2Agent._actionFlash.esc > 0,    "#f97316");
+    drawMiniKey(cx + 138, keyY, 30, keyH, "CLK",  DG2Agent._actionFlash.click > 0,  "#38bdf8");
+    cx += 176;
+
+    const actStr = DG2Agent._lastActionTimer > 0
+      ? DG2Agent._lastActionText
+      : (isBossAI ? `Rams:${BossAI.rams} Aid:${BossAI.firstAidsUsed} Resup:${BossAI.resupplies}` : "Press K to stop");
+    ctx.font = "bold 11px monospace";
+    // Right-align at W - 10 if it doesn't collide with chips, else place right after chips
+    const actW = ctx.measureText(actStr).width;
+    const actX = Math.max(cx, W - 10 - actW);
+    drawShadowText(actStr, Math.min(W - 10, actX + actW), row1Y, DG2Agent._lastActionTimer > 0 ? "#fde047" : "#cbd5e1", "bold 11px monospace", "right");
+
+    // Row 2: Single flat line of fair estimator & perception telemetry
+    if (isBossAI && st) {
+      const xTxt = st.pod.x !== null ? st.pod.x.toFixed(1) : "?";
+      const tgtRpmTxt = BossAI.lastTargetRpm !== null ? Math.round(BossAI.lastTargetRpm) : "-";
+      const seen = [];
+      if (st.visibleBoss) seen.push("BOSS");
+      else if (st.redArrowAngle !== null) seen.push("ARROW");
+      if (st.borderVisible) seen.push("EDGE:" + (st.borderVisible === "left" ? "L" : "R"));
+      if (st.ceilingVisible) seen.push("CEIL");
+      if (st.visibleSmoke && st.visibleSmoke.length > 0) seen.push("SMK:" + st.visibleSmoke.length);
+      if (st.visibleBullets && st.visibleBullets.length > 0) seen.push("BUL:" + st.visibleBullets.length);
+      if (!st.pod.onScreen) seen.push("OFFSCR");
+      const line2 =
+        `estV:(${BossAI.estVx.toFixed(0)},${BossAI.estVy.toFixed(0)})  ` +
+        `RPM:${Math.round(BossAI.estRpm)}->${tgtRpmTxt}  ` +
+        `X:${xTxt}  See:${seen.length ? seen.join(" ") : "SKY"}`;
+      drawShadowText(line2, 10, row2Y, "#a7f3d0", "bold 11px monospace", "left");
+    }
+
+    ctx.restore();
   }
 };
 
@@ -377,10 +606,13 @@ const BossAI = {
   prevBossDy: null,
   offZoneOnScreenTicks: 0,
   offScreenTicks: 0,
+  blindArrowTicks: 0,
   estVx: 0.0,
   estVy: 0.0,
   estTilt: 0.0,
   estRpm: 0.0,
+  lastTargetTilt: null,
+  lastTargetRpm: null,
   lastCmd: { up: false, down: false, left: false, right: false },
 
   // Inferred boss arena & combat memory
@@ -414,10 +646,13 @@ const BossAI = {
     BossAI.prevBossDy = null;
     BossAI.offZoneOnScreenTicks = 0;
     BossAI.offScreenTicks = 0;
+    BossAI.blindArrowTicks = 0;
     BossAI.estVx = 0.0;
     BossAI.estVy = 0.0;
     BossAI.estTilt = 0.0;
     BossAI.estRpm = 0.0;
+    BossAI.lastTargetTilt = null;
+    BossAI.lastTargetRpm = null;
     BossAI.lastCmd = { up: false, down: false, left: false, right: false };
     BossAI.inZoneMemory = false;
     BossAI.lastArrowAngle = null;
@@ -468,6 +703,9 @@ const BossAI = {
 
     if (pod.onScreen) BossAI.offScreenTicks = 0;
     else BossAI.offScreenTicks++;
+
+    if (state.redArrowAngle !== null || state.visibleBoss) BossAI.blindArrowTicks = 0;
+    else BossAI.blindArrowTicks++;
 
     // While inside a station, Pod physics are paused -> don't decay/integrate estimator!
     if (state.inStation) {
@@ -641,6 +879,8 @@ const BossAI = {
   },
 
   _emitCtrl(api, targetTilt, targetRpm, forceBrake = false, allowDown = true) {
+    BossAI.lastTargetTilt = targetTilt;
+    BossAI.lastTargetRpm = targetRpm;
     const diff = BossAI._shortestAngleDiff(BossAI.estTilt, targetTilt);
     const deadzone = 0.015;
     let left = false, right = false;
@@ -857,10 +1097,11 @@ const BossAI = {
         // Already-cleared empty sky below previous bosses -> rocket straight up at max RPM!
         climbRpm = 500;
       } else {
-        // Approaching unexplored boss frontier -> stay on-screen to catch Red Arrow!
-        if (!pod.onScreen || BossAI.estVy < -24.0) climbRpm = 160;
-        else if (BossAI.estVy > -18.0) climbRpm = 280;
-        else climbRpm = 225;
+        // Approaching unexplored boss frontier -> keep vy ~ -19 blk/s (screenY ~ 60px)
+        // so even a straight-up Red Arrow (50px above Pod) is strictly inside the viewport!
+        if (!pod.onScreen || BossAI.estVy < -20.0) climbRpm = 165;
+        else if (BossAI.estVy > -16.0) climbRpm = 270;
+        else climbRpm = 215;
       }
       BossAI._emitCtrl(api, tilt, climbRpm);
       return;
@@ -934,11 +1175,11 @@ const BossAI = {
       uy = -Math.cos(a);
     }
 
-    // Fair visible-missile-cloud burst guard: if slow (<20 blk/s) near a dense on-screen
+    // Fair visible-missile-cloud burst guard: if slow (<22 blk/s) near a dense on-screen
     // missile/bullet cluster, break out at full RPM strictly AWAY from the missile centroid!
     const estSpdNow = Math.hypot(BossAI.estVx, BossAI.estVy);
-    if (BossAI.breakoutTicks === 0 && estSpdNow < 20.0 && state.visibleBullets.length >= 4) {
-      let closeDanger = 0;
+    if (BossAI.breakoutTicks === 0 && estSpdNow < 22.0 && state.visibleBullets.length >= 4) {
+      let closeDanger = 0, closeMissiles = 0;
       let mx = 0.0, my = 0.0, mw = 0.0;
       for (const b of state.visibleBullets) {
         if (b.dx === null) continue;
@@ -947,6 +1188,7 @@ const BossAI = {
           const isM = b.type === WeaponType.Missile;
           closeDanger += isM ? 2 : 1;
           if (isM) {
+            closeMissiles++;
             const w = 1.0 / (bd + 0.5);
             mx += b.dx * w;
             my += b.dy * w;
@@ -954,7 +1196,7 @@ const BossAI = {
           }
         }
       }
-      if (closeDanger >= 8) {
+      if (closeMissiles >= 4 || closeDanger >= 8) {
         BossAI.breakoutTicks = 36;
         if (mw > 0) {
           const dotPos = (-uy) * mx + (ux) * my;
@@ -1009,8 +1251,8 @@ const BossAI = {
       targetRpm = 500;
     } else {
       BossAI.phase = "CHASE_ARROW";
-      // Dash along Red Arrow; briefly dip RPM if Pod goes off-screen >0.3s so camera catches up!
-      targetRpm = BossAI.offScreenTicks > 18 ? 180 : 400;
+      // Dash along Red Arrow; if outward-pointing arrow stays off-screen >0.6s, briefly dip RPM so camera catches up!
+      targetRpm = (BossAI.offScreenTicks > 18 || BossAI.blindArrowTicks > 36) ? 190 : 420;
     }
 
     // Soften RPM if border or ceiling is visible and moving fast toward it

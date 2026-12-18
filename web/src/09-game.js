@@ -281,6 +281,7 @@ const Game = {
       }
       ctx.restore();
     }
+    if (typeof DG2Agent !== "undefined") DG2Agent.DrawOverlay(bac);
   },
 
   _loop(now) {

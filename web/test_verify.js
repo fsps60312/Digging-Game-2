@@ -241,6 +241,18 @@ vm.runInContext(`
     throw new Error("Fairness: off-screen pod tilt and x must be null");
   }
 
+  // Pod near top edge with arrow pointing upward (outside screen) -> arrow must be invisible!
+  Pod.POS = new PointD(50, -154.5); // screenY = 25px (near top edge)
+  Background.POS = new PointD(50, -150);
+  merc.ARROW.ACTIVE = true;
+  merc.ARROW.ANGLE = 0.0; // pointing straight UP (outside screen!)
+  st = DG2Agent.getState();
+  if (!st.pod.onScreen) throw new Error("Fairness: pod at screenY=25 should be on screen");
+  if (st.redArrowAngle !== null) throw new Error("Fairness: arrow pointing outside screen near edge must be null");
+  merc.ARROW.ANGLE = Math.PI; // pointing straight DOWN (inward into screen!)
+  st = DG2Agent.getState();
+  if (st.redArrowAngle === null) throw new Error("Fairness: arrow pointing inward near edge should be visible");
+
   // Boss + bullet + smoke on screen -> exposed strictly in relative/screen coordinates
   Pod.POS = new PointD(50, -150);
   Background.POS = new PointD(50, -150);
@@ -254,10 +266,11 @@ vm.runInContext(`
   if (st.visibleBullets.length < 1) throw new Error("Fairness: on-screen bullet should be visible");
   if (st.visibleSmoke.length < 1) throw new Error("Fairness: on-screen smoke puff should be visible");
 
-  // Run Fair BossAI and verify toggleBossAI() turns BOTH on and off cleanly (and releases keys)
+  // Run Fair BossAI and verify toggleBossAI() turns BOTH on and off cleanly (and renders overlay!)
   DG2Agent.toggleBossAI();
   if (!DG2Agent._bossAIActive || !DG2Agent.isActive()) throw new Error("toggleBossAI() failed to activate BossAI");
   for (let i = 0; i < 60; i++) Game.ProcessStep();
+  Game.RenderFrame(); // exercise DG2Agent.DrawOverlay() while BossAI is active
   DG2Agent.toggleBossAI();
   if (DG2Agent._bossAIActive || DG2Agent.isActive()) throw new Error("toggleBossAI() failed to deactivate BossAI");
   Game.ProcessStep(); // process released keys
