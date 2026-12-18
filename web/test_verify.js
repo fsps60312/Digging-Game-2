@@ -204,9 +204,60 @@ vm.runInContext(`
   Station.UpgradePlant.CONTROLS["Purchase"].triggerClick();
   Station.UpgradePlant.IN_STATION = false;
 
-  // Test Space & Planets & Weapons
+  // Test Space & Planets & Weapons + Fair Partial-Observability DG2Agent Bridge
   Pod.POS = new PointD(50, -150);
+  Background.POS = new PointD(50, -150);
+  const merc = Sky.PLANETS[0];
+  merc.LOC = new PointD(90, -150); // Off-screen right inside Mercury's area [-200, -100]
+  merc.ARROW.ACTIVE = true;
+  merc.ARROW.ANGLE = Math.PI * 0.5;
+  // Spawn an off-screen bullet and verify it is hidden
+  const offBul = new GunBullet(merc, merc.WEAPON[0]);
+  offBul.LOC = new PointD(90, -150);
+  merc.WEAPON[0].BULLET.add(offBul);
+
+  let st = DG2Agent.getState();
+  if (st.pod.y !== -150) throw new Error("Fairness: altimeter y must be known");
+  if (st.pod.x !== null) throw new Error("Fairness: mid-sky pod.x must be null when no border/ground visible, got " + st.pod.x);
+  if (st.borderVisible !== null) throw new Error("Fairness: mid-sky borderVisible must be null");
+  if (!st.pod.onScreen || st.pod.tilt === null) throw new Error("Fairness: on-screen pod tilt should be visible");
+  if (st.visibleBoss !== null) throw new Error("Fairness: off-screen boss must be null");
+  if (st.redArrowAngle === null) throw new Error("Fairness: redArrowAngle should be visible when arrow is active on screen");
+  if (st.visibleBullets.length !== 0) throw new Error("Fairness: off-screen bullets must be hidden, got " + st.visibleBullets.length);
+
+  // Border visible -> horizontal x becomes known
+  Pod.POS = new PointD(3, -150);
+  Background.POS = new PointD(Background.X_Range.X, -150);
+  st = DG2Agent.getState();
+  if (st.borderVisible !== "left" || Math.abs(st.pod.x - 3) > 1e-6) {
+    throw new Error("Fairness: left-border x should be known when camera clamped at border");
+  }
+
+  // Pod off-screen -> tilt and x must be null
+  Pod.POS = new PointD(50, -150);
+  Background.POS = new PointD(50, -100);
+  st = DG2Agent.getState();
+  if (st.pod.onScreen !== false || st.pod.tilt !== null || st.pod.x !== null) {
+    throw new Error("Fairness: off-screen pod tilt and x must be null");
+  }
+
+  // Boss + bullet + smoke on screen -> exposed strictly in relative/screen coordinates
+  Pod.POS = new PointD(50, -150);
+  Background.POS = new PointD(50, -150);
+  merc.LOC = new PointD(54, -150);
+  offBul.LOC = new PointD(52, -150);
+  Block.OBJECTS.add(new Fume(new PointD(50, -149), Color.fromArgb(64, 128, 128, 128), 1.0, 0.0, 1.0, 5.0, 25.0));
+  st = DG2Agent.getState();
+  if (!st.visibleBoss || Math.abs(st.visibleBoss.dx - 4) > 0.1 || st.visibleBoss.weapons.length === 0) {
+    throw new Error("Fairness: on-screen boss & weapons should be visible");
+  }
+  if (st.visibleBullets.length < 1) throw new Error("Fairness: on-screen bullet should be visible");
+  if (st.visibleSmoke.length < 1) throw new Error("Fairness: on-screen smoke puff should be visible");
+
+  // Run Fair BossAI for a brief tick burst via DG2Agent
+  DG2Agent.startBossAI();
   for (let i = 0; i < 60; i++) Game.ProcessStep();
+  DG2Agent.stopBossAI();
   Game.RenderFrame();
   // Defeat Mercury
   Sky.PLANETS[0].BLOOD = 0;
