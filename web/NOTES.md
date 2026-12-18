@@ -92,3 +92,20 @@ Files are concatenated in strict numeric order inside a single IIFE by `web/buil
 - **Surface station X positions**: Gas Station `20`, Ore Processing Zone `35`, Maintenance Plant `50`, Upgrade Plant `65`, Grocery Store `80`.
 - **No double-processing station controls**: `GroceryItem` instances are added to `this.CONTROLS` so `Station.Process()` already calls `.Process()` on them; do not loop `this.ITEMS` to call `.Process()` again in `Grocery_Store_Type.Process()`.
 - **Earthquake Easter egg**: When `Block.NullPtr === Block.Width * Block.Height` and the player enters any station, `Game.EARTHQUAKE` ramps to `1.0`, `Block.Height` increases by `100`, and `Block.MAP` regenerates diamonds in the `THE_MAP_LINES` (`余柏序BURNEY`) pattern.
+
+---
+
+## 6. Mobile Touch Controls & Embedding UX (Modeled after `../CSRT/web`)
+
+- **Auto-detect + manual toggle**: Touch controls auto-enable when `("ontouchstart" in window) || (navigator.maxTouchPoints > 0)` and can be toggled anytime via `.dg2-btn-touch` (`Touch`).
+- **On-canvas multi-touch overlay (`.dg2-touch`)**:
+  - Bottom-left: `◀` (`Left`) and `▶` (`Right`) side-by-side.
+  - Bottom-right: `▲` (`Up` / `FLY`) stacked above `▼` (`Down` / `DIG`).
+  - **Auto-hides while any Station is open** (`Station.AnyOpen()`) so station buttons are completely unobstructed on mobile screens.
+- **Quick-action touch bar (`.dg2-touch-bar`)**: Shown directly beneath `.dg2-stage` when Touch mode is on, providing mobile access to Grocery items (`1`–`5`), `1-Dig` (`Ctrl` toggle), and `5x` (`ShiftKey` hold).
+- **Mobile browser UX gotchas (do not regress)**:
+  - Keep `-webkit-tap-highlight-color: transparent`, `user-select: none`, `-webkit-user-select: none`, and `-webkit-touch-callout: none` on `#dg2-root *`, `.dg2-stage`, `.dg2-canvas`, `.dg2-touch`, and `.dg2-tbtn`.
+  - Keep `touchstart` & `touchmove` with `{ passive: false }` + `e.preventDefault()` and `contextmenu` suppression on `.dg2-tbtn` to prevent Android long-press vibration/menus.
+  - Keep `touch-action: pan-y` on inline `.dg2-stage` / `.dg2-canvas` so mobile readers can scroll past the embedded Blogspot post, switching to `touch-action: none` only inside `:fullscreen` / `:-webkit-full-screen`. Touch buttons always keep `touch-action: none`.
+  - Always fullscreen `.dg2-stage` (not just `<canvas>`) so `.dg2-touch` remains visible in fullscreen, and keep the fullscreen canvas sized at exact `aspect-ratio: 3/2` so `canvasCoords()` tap coordinates remain pixel-accurate.
+

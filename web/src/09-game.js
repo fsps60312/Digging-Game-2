@@ -311,6 +311,8 @@ const Game = {
     while (Game._showedTimes.length > 0 && now - Game._showedTimes[0] > 500) Game._showedTimes.shift();
     Game.FLUENCY = Game._framedTimes.length > 0 ? Math.min(1.0, Game._showedTimes.length / Game._framedTimes.length) : 1.0;
 
+    if (Game._syncTouchUi) Game._syncTouchUi();
+
     if (Game._statusEl) {
       const hz = (Game._showedTimes.length * 2.0).toFixed(1);
       let s = `Digging Game 2.2.16 | ${(Game.FLUENCY * 100).toFixed(1)}% (${hz} Hz)`;
@@ -326,10 +328,14 @@ const Game = {
   },
 
   Boot(rootEl, assetBaseUrl) {
+    const stage = rootEl.querySelector(".dg2-stage");
     const canvas = rootEl.querySelector(".dg2-canvas");
     const statusEl = rootEl.querySelector(".dg2-status");
     const fileInput = rootEl.querySelector(".dg2-file-import");
     const helpBox = rootEl.querySelector(".dg2-help");
+    const touchLayer = rootEl.querySelector(".dg2-touch");
+    const touchBar = rootEl.querySelector(".dg2-touch-bar");
+    const touchToggleBtn = rootEl.querySelector(".dg2-btn-touch");
     Game._canvas = canvas;
     Game._surface = new Surface(750, 500, canvas);
     Game._statusEl = statusEl;
@@ -364,23 +370,152 @@ const Game = {
       return new Point(M.confine(x, 0, 749), M.confine(y, 0, 499));
     };
 
+    // Multi-touch virtual controls (modeled after CSRT mobile controls)
+    const activeTouchPointers = new Map(); // pointerId -> { key, btn }
+    const touchKeyCounts = {};
+    let touchVisible = ("ontouchstart" in window) || (navigator.maxTouchPoints > 0);
+    let ctrlToggleOn = false;
+    let lastStationOpen = false;
+    const ctrlToggleBtn = rootEl.querySelector(".dg2-tbtn-ctrl");
+
+    const pressTouchKey = (k) => {
+      if (!k) return;
+      touchKeyCounts[k] = (touchKeyCounts[k] || 0) + 1;
+      if (touchKeyCounts[k] === 1) PublicVariables.EnqueueKey(k, true);
+    };
+    const releaseTouchKey = (k) => {
+      if (!k) return;
+      if (!touchKeyCounts[k]) return;
+      touchKeyCounts[k]--;
+      if (touchKeyCounts[k] <= 0) {
+        touchKeyCounts[k] = 0;
+        PublicVariables.EnqueueKey(k, false);
+      }
+    };
+    const clearAllTouchKeys = () => {
+      activeTouchPointers.clear();
+      for (const k of Object.keys(touchKeyCounts)) {
+        if (touchKeyCounts[k] > 0) {
+          touchKeyCounts[k] = 0;
+          PublicVariables.EnqueueKey(k, false);
+        }
+      }
+      if (ctrlToggleOn) {
+        ctrlToggleOn = false;
+        if (ctrlToggleBtn) ctrlToggleBtn.classList.remove("active");
+        PublicVariables.EnqueueKey(Keys.ControlKey, false);
+      }
+      for (const btn of rootEl.querySelectorAll(".dg2-tbtn")) btn.classList.remove("active");
+    };
+
+    const applyTouchVisibility = () => {
+      const stationOpen = Station.STATIONS.length > 0 && Station.AnyOpen();
+      if (touchLayer) touchLayer.classList.toggle("visible", touchVisible && !stationOpen);
+      if (touchBar) touchBar.classList.toggle("visible", touchVisible);
+      if (touchToggleBtn) touchToggleBtn.classList.toggle("dg2-on", touchVisible);
+      if (!touchVisible || stationOpen) {
+        if (activeTouchPointers.size > 0) clearAllTouchKeys();
+      }
+      lastStationOpen = stationOpen;
+    };
+
+    Game._syncTouchUi = () => {
+      const stationOpen = Station.STATIONS.length > 0 && Station.AnyOpen();
+      if (stationOpen !== lastStationOpen) applyTouchVisibility();
+    };
+
+    const setTouchVisible = (v) => {
+      touchVisible = v;
+      if (!v) clearAllTouchKeys();
+      applyTouchVisibility();
+    };
+    setTouchVisible(touchVisible);
+
+    // Bind hold-style touch buttons (D-pad + 5x Boost)
+    for (const btn of rootEl.querySelectorAll(".dg2-tbtn[data-key]")) {
+      const keyName = Keys[btn.getAttribute("data-key")];
+      const isTapOnly = btn.getAttribute("data-tap") === "1";
+      const release = (e) => {
+        const entry = activeTouchPointers.get(e.pointerId);
+        if (!entry) return;
+        activeTouchPointers.delete(e.pointerId);
+        releaseTouchKey(entry.key);
+        entry.btn.classList.remove("active");
+      };
+      btn.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        Sound.unlock();
+        if (activeTouchPointers.has(e.pointerId)) return;
+        try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+        activeTouchPointers.set(e.pointerId, { key: keyName, btn });
+        pressTouchKey(keyName);
+        btn.classList.add("active");
+        if (isTapOnly) {
+          setTimeout(() => {
+            const cur = activeTouchPointers.get(e.pointerId);
+            if (cur && cur.btn === btn) {
+              activeTouchPointers.delete(e.pointerId);
+              releaseTouchKey(cur.key);
+              btn.classList.remove("active");
+            }
+          }, 120);
+        }
+      });
+      btn.addEventListener("pointerup", release);
+      btn.addEventListener("pointercancel", release);
+      btn.addEventListener("lostpointercapture", release);
+      btn.addEventListener("touchstart", (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
+      btn.addEventListener("touchmove", (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
+      btn.addEventListener("selectstart", (e) => e.preventDefault());
+      btn.addEventListener("contextmenu", (e) => e.preventDefault());
+    }
+
+    // Bind 1-block dig (Ctrl) toggle button in touch bar
+    if (ctrlToggleBtn) {
+      ctrlToggleBtn.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        Sound.unlock();
+        ctrlToggleOn = !ctrlToggleOn;
+        ctrlToggleBtn.classList.toggle("active", ctrlToggleOn);
+        PublicVariables.EnqueueKey(Keys.ControlKey, ctrlToggleOn);
+      });
+      ctrlToggleBtn.addEventListener("touchstart", (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
+      ctrlToggleBtn.addEventListener("contextmenu", (e) => e.preventDefault());
+    }
+
+    if (stage) {
+      stage.addEventListener("selectstart", (e) => e.preventDefault());
+      stage.addEventListener("contextmenu", (e) => e.preventDefault());
+    }
+
+    let activeCanvasPointerId = null;
     canvas.setAttribute("tabindex", "0");
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     canvas.addEventListener("pointermove", (e) => {
+      if (activeTouchPointers.has(e.pointerId)) return;
       PublicVariables.CURSOR_CLIENT = canvasCoords(e);
     });
     canvas.addEventListener("pointerdown", (e) => {
+      if (activeTouchPointers.has(e.pointerId)) return;
       canvas.focus();
       Sound.unlock();
+      activeCanvasPointerId = e.pointerId;
       const p = canvasCoords(e);
       PublicVariables.CURSOR_CLIENT = p;
       PublicVariables.EnqueueMouse(e.button, p, true);
     });
-    window.addEventListener("pointerup", (e) => {
+    const endCanvasPointer = (e) => {
       if (!Game._running) return;
+      if (activeTouchPointers.has(e.pointerId)) return;
+      if (activeCanvasPointerId !== null && e.pointerId !== activeCanvasPointerId) return;
+      activeCanvasPointerId = null;
       const p = canvasCoords(e);
       PublicVariables.EnqueueMouse(e.button, p, false);
-    });
+    };
+    window.addEventListener("pointerup", endCanvasPointer);
+    window.addEventListener("pointercancel", endCanvasPointer);
 
     const preventKeys = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "Backspace"]);
     canvas.addEventListener("keydown", (e) => {
@@ -396,7 +531,7 @@ const Game = {
       if (k) PublicVariables.EnqueueKey(k, false);
     });
     canvas.addEventListener("blur", () => {
-      PublicVariables.Reset_KeyPressed(false);
+      if (!touchVisible) PublicVariables.Reset_KeyPressed(false);
     });
 
     // Toolbar buttons
@@ -404,6 +539,9 @@ const Game = {
       const el = rootEl.querySelector(sel);
       if (el) el.addEventListener("click", () => { Sound.unlock(); fn(); canvas.focus(); });
     };
+    if (touchToggleBtn) {
+      touchToggleBtn.addEventListener("click", () => { Sound.unlock(); setTouchVisible(!touchVisible); });
+    }
     bindBtn(".dg2-btn-save", () => {
       if (!Game_Saver.CAN_SAVE) Win8Message.Add("You Can't Save Game Now", Color.fromArgb(128, 255, 0, 0));
       else if (Game_Saver.Save()) Win8Message.Add("Game Saved!", Color.fromArgb(128, 0, 0, 255));
@@ -438,10 +576,13 @@ const Game = {
       if (helpBox) helpBox.style.display = helpBox.style.display === "none" ? "block" : "none";
     });
     bindBtn(".dg2-btn-fs", () => {
-      if (!document.fullscreenElement) {
-        (canvas.requestFullscreen || rootEl.requestFullscreen).call(canvas.requestFullscreen ? canvas : rootEl).catch(() => {});
+      const target = stage || rootEl;
+      if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+        const req = target.requestFullscreen || target.webkitRequestFullscreen;
+        if (req) Promise.resolve(req.call(target)).catch(() => {});
       } else {
-        document.exitFullscreen().catch(() => {});
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if (exit) Promise.resolve(exit.call(document)).catch(() => {});
       }
     });
 

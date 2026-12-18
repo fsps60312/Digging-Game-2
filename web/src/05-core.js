@@ -600,6 +600,7 @@ const PublicVariables = {
         if (PublicVariables.KeyPressed[Keys.LButton] !== e.IsKeyDown) {
           if (PublicVariables.ONGOING_LBUTTONVENT.Location && PublicVariables.ONGOING_LBUTTONVENT.IsKeyDown && !e.IsKeyDown) {
             PublicVariables.ONGOING_LBUTTONVENT.FastClick = true;
+            PublicVariables.Add_Key(Keys.LButton, false);
           } else {
             PublicVariables.ONGOING_LBUTTONVENT = e;
             PublicVariables.Add_Key(Keys.LButton, e.IsKeyDown);
@@ -609,6 +610,7 @@ const PublicVariables = {
         if (PublicVariables.KeyPressed[Keys.RButton] !== e.IsKeyDown) {
           if (PublicVariables.ONGOING_RBUTTONVENT.Location && PublicVariables.ONGOING_RBUTTONVENT.IsKeyDown && !e.IsKeyDown) {
             PublicVariables.ONGOING_RBUTTONVENT.FastClick = true;
+            PublicVariables.Add_Key(Keys.RButton, false);
           } else {
             PublicVariables.ONGOING_RBUTTONVENT = e;
             PublicVariables.Add_Key(Keys.RButton, e.IsKeyDown);

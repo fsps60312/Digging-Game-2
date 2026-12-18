@@ -355,6 +355,7 @@ class Station {
   static ProcessAll() { for (const s of Station.STATIONS) s.Process(); }
   static DrawImageAll(bac) { for (const s of Station.STATIONS) s.Draw_Image(bac); }
   static DrawExteriorAll(bac) { for (const s of Station.STATIONS) s.Draw_Exterior(bac); }
+  static AnyOpen() { return Station.STATIONS.some(s => s.IN_STATION || s.FORM_OPEN_STATE > 5.0); }
 
   static InitialComponents() {
     UpgradeInfo.MAIN_DATA = {};

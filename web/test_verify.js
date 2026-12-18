@@ -156,10 +156,21 @@ vm.runInContext(`
   Station.OreProcessingZone.CONTROLS["Sell All"].triggerClick();
   if (Money.VALUE !== 10001000) throw new Error("Sell All mismatch: " + Money.VALUE);
 
-  // Test Gas Station
+  // Test Gas Station via consecutive same-frame mobile taps (FastClick regression test!)
   GasGauge.VALUE = 10.0;
-  Station.GasStation.CONTROLS["Fill\\r\\nTank"].triggerClick();
-  if (GasGauge.VALUE !== GasGauge.MAXIMUM) throw new Error("Gas Station Fill Tank failed");
+  Station.GasStation.IN_STATION = true;
+  Station.GasStation.FORM_OPEN_STATE = 100.0;
+  // First tap: Fill Tank
+  const fillPt = Station.GasStation.CONTROLS["Fill\\r\\nTank"].AvailableClickPoint();
+  PublicVariables.SendMouseClick(fillPt);
+  Game.ProcessStep();
+  if (GasGauge.VALUE !== GasGauge.MAXIMUM) throw new Error("Gas Station Fill Tank FastClick failed");
+  if (PublicVariables.KeyPressed[Keys.LButton]) throw new Error("LButton stuck true after FastClick!");
+  // Second tap: Exit button
+  const exitPt = Station.GasStation.CONTROLS["Exit"].AvailableClickPoint();
+  PublicVariables.SendMouseClick(exitPt);
+  Game.ProcessStep();
+  if (Station.GasStation.IN_STATION) throw new Error("Gas Station Exit FastClick failed");
 
   // Test Maintenance Plant
   Health.VALUE = 20.0;
