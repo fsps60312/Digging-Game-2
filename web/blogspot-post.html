@@ -1,12 +1,13 @@
 <!--
   Digging Game 2 (鑽礦遊戲2 v2.2.16) - Blogspot HTML Post Snippet
   How to publish on blogspot.com:
-    1. Push the web/assets/ folder to your GitHub repo (fsps60312/Digging-Game-2),
-       or host web/assets/ on GitHub Pages.
+    1. Push web/assets/ to your GitHub repo (fsps60312/Digging-Game-2) and enable
+       GitHub Pages (Settings -> Pages -> Deploy from branch: master / root) so assets
+       serve via Fastly CDN with zero 403 rate-limit issues.
+       (If GitHub Pages is not enabled yet, it automatically falls back to raw.githubusercontent.com
+       with throttled concurrency + exponential retry backoff.)
     2. In Blogger, create a New Post, switch to "HTML view" (do NOT switch back to Compose view),
        and paste everything below.
-    3. Optional: to use GitHub Pages instead of jsDelivr, change DEFAULT_ASSET_BASE below to:
-       "https://fsps60312.github.io/Digging-Game-2/web/assets/"
 -->
 <style>
 #dg2-root{max-width:760px;margin:12px auto;font-family:"Microsoft JhengHei","微軟正黑體",system-ui,-apple-system,sans-serif;color:#e2e8f0;background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px;box-sizing:border-box;user-select:none}
@@ -60,10 +61,11 @@
 
 (function() {
   "use strict";
-  // Configure where Picture/ and Sound/ assets are hosted:
-  var DEFAULT_ASSET_BASE = "https://cdn.jsdelivr.net/gh/fsps60312/Digging-Game-2@master/web/assets/";
+  // Configure where Picture/ and Sound/ assets are hosted (ordered fallback list):
+  var DEFAULT_ASSET_BASES = ["https://fsps60312.github.io/Digging-Game-2/web/assets/","https://raw.githubusercontent.com/fsps60312/Digging-Game-2/master/web/assets/"];
   var params = new URLSearchParams(window.location.search);
-  var ASSET_BASE_URL = params.get("assets") || window.DG2_ASSET_BASE_URL || DEFAULT_ASSET_BASE;
+  var customBase = params.get("assets") || window.DG2_ASSET_BASE_URL;
+  var ASSET_BASE_URLS = customBase ? [customBase] : DEFAULT_ASSET_BASES;
 const CONST = {
   FILLMARK0: String.fromCharCode(1),
   FILLMARK1: String.fromCharCode(2),
@@ -440,7 +442,7 @@ class Scroll {
   dec() { this.BASIS -= this.GAP; }
   process() { this.VALUE = M.approach(this.VALUE, this.BASIS, this.DIS); }
 }
-const FONT_FAMILY = '"Microsoft JhengHei", "微軟正黑體", "PingFang TC", "Noto Sans TC", sans-serif';
+const FONT_FAMILY = '"Microsoft JhengHei", "\u5fae\u8edf\u6b63\u9ed1\u9ad4", "PingFang TC", "Noto Sans TC", sans-serif';
 class Surface {
   constructor(w, h, existingCanvas = null) {
     if (existingCanvas) {
@@ -1009,8 +1011,63 @@ const Assets = {
     if (!s) throw new Error("Missing image asset: " + k);
     return s;
   },
-  loadAll(baseUrl, onProgress) {
-    Assets.baseUrl = baseUrl.endsWith("/") ? baseUrl : (baseUrl ? baseUrl + "/" : "");
+  baseUrls: [],
+  _loadImageOnce(url) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("Image load error: " + url));
+      img.src = url;
+    });
+  },
+  async _resolveBaseUrl(candidates) {
+    const list = (Array.isArray(candidates) ? candidates : [candidates]).map(u =>
+      u.endsWith("/") ? u : (u ? u + "/" : "")
+    );
+    Assets.baseUrls = list;
+    if (list.length <= 1) {
+      Assets.baseUrl = list[0] || "";
+      return Assets.baseUrl;
+    }
+    const probeRel = "Picture/Pod/Machine.png";
+    for (const base of list) {
+      try {
+        const img = await Assets._loadImageOnce(base + Assets.encodeUrlPath(probeRel));
+        Assets.baseUrl = base;
+        Assets.images[probeRel] = Surface.fromImage(img);
+        return base;
+      } catch (_) {}
+    }
+    Assets.baseUrl = list[0];
+    return Assets.baseUrl;
+  },
+  async _loadImageWithRetry(rel, maxRetries = 4) {
+    if (Assets.images[rel]) return Assets.images[rel];
+    const encoded = Assets.encodeUrlPath(rel);
+    const bases = Assets.baseUrls.length > 0 ? Assets.baseUrls : [Assets.baseUrl];
+    const startIdx = Math.max(0, bases.indexOf(Assets.baseUrl));
+    const delays = [300, 700, 1500, 3000];
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const base = bases[(startIdx + (attempt >= 2 ? attempt - 1 : 0)) % bases.length];
+      try {
+        const img = await Assets._loadImageOnce(base + encoded);
+        const surf = Surface.fromImage(img);
+        Assets.images[rel] = surf;
+        return surf;
+      } catch (_) {
+        if (attempt < maxRetries) {
+          await new Promise(r => setTimeout(r, delays[attempt] || 2000));
+        }
+      }
+    }
+    console.warn("Failed to load asset after retries:", rel);
+    const fallback = Surface.create(32, 32, new Color(255, 0, 255));
+    Assets.images[rel] = fallback;
+    return fallback;
+  },
+  async loadAll(baseUrlOrList, onProgress) {
+    await Assets._resolveBaseUrl(baseUrlOrList);
     const list = Assets.MANIFEST.slice();
     for (const cat of ["Engine", "Drill", "Tank", "Shield", "Cargo"]) {
       for (let lv = 0; lv < 9; lv++) {
@@ -1019,24 +1076,19 @@ const Assets = {
     }
     Assets.total = list.length;
     Assets.loaded = 0;
-    return Promise.all(list.map(rel => new Promise((resolve) => {
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => {
-        Assets.images[rel] = Surface.fromImage(img);
+    const CONCURRENCY = 6;
+    let nextIdx = 0;
+    const worker = async () => {
+      while (nextIdx < list.length) {
+        const rel = list[nextIdx++];
+        await Assets._loadImageWithRetry(rel, 4);
         Assets.loaded++;
         if (onProgress) onProgress(Assets.loaded, Assets.total, rel);
-        resolve();
-      };
-      img.onerror = () => {
-        console.warn("Failed to load asset:", rel);
-        Assets.images[rel] = Surface.create(32, 32, new Color(255, 0, 255));
-        Assets.loaded++;
-        if (onProgress) onProgress(Assets.loaded, Assets.total, rel);
-        resolve();
-      };
-      img.src = Assets.baseUrl + Assets.encodeUrlPath(rel);
-    })));
+      }
+    };
+    const workers = [];
+    for (let i = 0; i < CONCURRENCY; i++) workers.push(worker());
+    await Promise.all(workers);
   }
 };
 const Sound = {
@@ -1093,12 +1145,31 @@ const Sound = {
       }
     }
   },
+  async _fetchAudioWithRetry(name, maxRetries = 3) {
+    const encoded = Assets.encodeUrlPath("Sound/" + name + ".mp3");
+    const bases = Assets.baseUrls && Assets.baseUrls.length > 0 ? Assets.baseUrls : [Assets.baseUrl];
+    const startIdx = Math.max(0, bases.indexOf(Assets.baseUrl));
+    const delays = [400, 1000, 2200];
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const base = bases[(startIdx + (attempt >= 2 ? attempt - 1 : 0)) % bases.length];
+      try {
+        const r = await fetch(base + encoded);
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return await r.arrayBuffer();
+      } catch (_) {
+        if (attempt < maxRetries) {
+          await new Promise(res => setTimeout(res, delays[attempt] || 2000));
+        }
+      }
+    }
+    return null;
+  },
   _loadBuffer(name) {
     if (Sound.buffers[name]) return Promise.resolve(Sound.buffers[name]);
     if (Sound.loading[name]) return Sound.loading[name];
-    const p = fetch(Sound._soundUrl(name))
-      .then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+    const p = Sound._fetchAudioWithRetry(name, 3)
       .then(ab => {
+        if (!ab) return null;
         const ctx = Sound._ensureCtx();
         if (!ctx) return null;
         return ctx.decodeAudioData(ab);
@@ -1110,12 +1181,28 @@ const Sound = {
           if (entry && entry.wanted && !entry.source && Sound.PlaySound && Sound.unlocked) {
             Sound._startSfxLoop(name, entry.looping);
           }
+        } else {
+          delete Sound.loading[name];
         }
         return buf;
       })
-      .catch(() => null);
+      .catch(() => {
+        delete Sound.loading[name];
+        return null;
+      });
     Sound.loading[name] = p;
     return p;
+  },
+  _preloadAllSfxThrottled() {
+    const queue = Sound.SFX_NAMES.slice();
+    const CONCURRENCY = 4;
+    const worker = async () => {
+      while (queue.length > 0) {
+        const name = queue.shift();
+        await Sound._loadBuffer(name);
+      }
+    };
+    for (let i = 0; i < CONCURRENCY; i++) worker();
   },
   _startBgm(name, volumeDb) {
     let audio = Sound.bgmAudios[name];
@@ -1163,9 +1250,7 @@ const Sound = {
   InitialComponents() {
     Sound.PlaySound = true;
     Sound.StopAll();
-    for (const name of Sound.SFX_NAMES) {
-      Sound._loadBuffer(name);
-    }
+    Sound._preloadAllSfxThrottled();
     Sound.BackgroundPlayNow = RANDOM.next(0, Sound.BackgroundLength.length - 1);
     Sound.BackgroundToPlay = Sound.BackgroundPlayNow;
     Sound.TimeRemain = Sound.BackgroundLength[Sound.BackgroundPlayNow];
@@ -1921,7 +2006,7 @@ const OreStorage = {
     return true;
   },
   DrawImage(bac) {
-    const limStr = OreStorage.LIMIT >= OreStorage.INT_MAX ? "∞" : String(OreStorage.LIMIT);
+    const limStr = OreStorage.LIMIT >= OreStorage.INT_MAX ? "\u221e" : String(OreStorage.LIMIT);
     bac.pasteText(
       OreStorage.CNT + "/" + limStr,
       new Point(Background.Size.Width - 10, 10),
@@ -2945,7 +3030,7 @@ const Block = {
       const period = Block.DiggingInfo.PROGRESS / Block.DiggingInfo.DIG_SPEED / CONST.UpdateFrequency;
       if (period > 1.0) {
         Block.DiggingInfo.SPEED_UP_RATIO = period / Math.pow(period, 0.25);
-        PodMessage.Add("↑Speed Up " + (Block.DiggingInfo.SPEED_UP_RATIO * 100.0).toFixed(2) + "%↑", Color.fromArgb(255, 255, 0), null);
+        PodMessage.Add("\u2191Speed Up " + (Block.DiggingInfo.SPEED_UP_RATIO * 100.0).toFixed(2) + "%\u2191", Color.fromArgb(255, 255, 0), null);
       } else {
         Block.DiggingInfo.SPEED_UP_RATIO = 1.0;
       }
@@ -4087,11 +4172,11 @@ const STATION_LAYOUTS = {
     })(),
     imagesOnPanel: [],
     buttons: [
-      ["↑", 25, 325, 50, 50],
-      ["↓", 75, 325, 50, 50],
+      ["\u2191", 25, 325, 50, 50],
+      ["\u2193", 75, 325, 50, 50],
       ["Exit", 25, 375, 100, 50],
-      ["←", 625, 325, 50, 50],
-      ["→", 625, 375, 50, 50]
+      ["\u2190", 625, 325, 50, 50],
+      ["\u2192", 625, 375, 50, 50]
     ]
   },
   GroceryStore: {
@@ -4628,12 +4713,12 @@ class ItemButton extends IndexedButton {
       16, Color.fromArgb(0, 0, 0), true, StringAlign.Left,
       Color.fromArgb(128, 128, 255), new Size(225, 200)
     );
-    parent.CONTROLS["item↑"].onClick(() => {
+    parent.CONTROLS["item\u2191"].onClick(() => {
       if (Upgrade_Plant_Type.SELECTED_TAB === this.TAB_PARENT.INDEX && this.TAB_PARENT.ITEM_SELECTED === this.INDEX) {
         this.PRODUCT_SCROLL.dec();
       }
     });
-    parent.CONTROLS["item↓"].onClick(() => {
+    parent.CONTROLS["item\u2193"].onClick(() => {
       if (Upgrade_Plant_Type.SELECTED_TAB === this.TAB_PARENT.INDEX && this.TAB_PARENT.ITEM_SELECTED === this.INDEX) {
         this.PRODUCT_SCROLL.inc();
       }
@@ -4689,8 +4774,8 @@ class ItemButton extends IndexedButton {
       pd.Image = this.DESCRIPTION_IMAGE;
       pd.Size = this.DESCRIPTION_IMAGE.Size;
       pd.Location = this.PRODUCT_LOCATION.addY(-Math.round(this.PRODUCT_SCROLL.VALUE));
-      this.PARENT.CONTROLS["item↑"].ENABLED = this.PRODUCT_SCROLL.BASIS > 0;
-      this.PARENT.CONTROLS["item↓"].ENABLED = this.PRODUCT_SCROLL.BASIS + this.PRODUCT_SCROLL.GAP < this.DESCRIPTION_IMAGE.Height;
+      this.PARENT.CONTROLS["item\u2191"].ENABLED = this.PRODUCT_SCROLL.BASIS > 0;
+      this.PARENT.CONTROLS["item\u2193"].ENABLED = this.PRODUCT_SCROLL.BASIS + this.PRODUCT_SCROLL.GAP < this.DESCRIPTION_IMAGE.Height;
     }
   }
   Process() {
@@ -4740,8 +4825,8 @@ class TabButton extends IndexedButton {
   get ITEM_COUNT() { return this.ITEM.length; }
   arrowClick(dirStr) {
     if (this.INDEX !== Upgrade_Plant_Type.SELECTED_TAB) return;
-    if (dirStr === "←") this.ITEM_SCROLL.BASIS -= this.ITEM_RECT.Width;
-    else if (dirStr === "→") this.ITEM_SCROLL.BASIS += this.ITEM_RECT.Width;
+    if (dirStr === "\u2190") this.ITEM_SCROLL.BASIS -= this.ITEM_RECT.Width;
+    else if (dirStr === "\u2192") this.ITEM_SCROLL.BASIS += this.ITEM_RECT.Width;
   }
   GetLocation() {
     return super.GetLocation().addY(-Math.round(Upgrade_Plant_Type.TAB_SCROLL.VALUE));
@@ -4773,8 +4858,8 @@ class Upgrade_Plant_Type extends Station {
     super(STATION_LAYOUTS.UpgradePlant);
     this.TAB_REGION = new Rect(25, 25, 100, 300);
     this.TAB = [];
-    this.CONTROLS["item↑"] = new MyButton("↑", this, new Rect(450, 275, 50, 50), Color.fromArgb(255, 0, 0));
-    this.CONTROLS["item↓"] = new MyButton("↓", this, new Rect(500, 275, 50, 50), Color.fromArgb(255, 0, 0));
+    this.CONTROLS["item\u2191"] = new MyButton("\u2191", this, new Rect(450, 275, 50, 50), Color.fromArgb(255, 0, 0));
+    this.CONTROLS["item\u2193"] = new MyButton("\u2193", this, new Rect(500, 275, 50, 50), Color.fromArgb(255, 0, 0));
     this.CONTROLS["Purchase"] = new MyButton("Purchase", this, new Rect(550, 275, 125, 50), Color.fromArgb(255, 0, 0));
     this.CONTROLS["ProductPicture"] = new MyPicture("ProductPicture", this, new Rect(150, 25, 300, 300), null, new Rect(150, 25, 300, 300));
     this.CONTROLS["ProductName"] = new MyPicture("ProductName", this, new Rect(450, 25, 225, 50), null, new Rect(450, 25, 225, 50));
@@ -4786,16 +4871,16 @@ class Upgrade_Plant_Type extends Station {
       tab.onClick(() => {
         Upgrade_Plant_Type.SELECTED_TAB = (tab.INDEX === Upgrade_Plant_Type.SELECTED_TAB) ? -1 : tab.INDEX;
       });
-      this.CONTROLS["←"].onClick(() => tab.arrowClick("←"));
-      this.CONTROLS["→"].onClick(() => tab.arrowClick("→"));
+      this.CONTROLS["\u2190"].onClick(() => tab.arrowClick("\u2190"));
+      this.CONTROLS["\u2192"].onClick(() => tab.arrowClick("\u2192"));
       this.TAB.push(tab);
       py += 100;
     }
     this.CONTROLS["Exit"].onClick(() => { this.IN_STATION = false; });
-    this.CONTROLS["↑"].onClick(() => { Upgrade_Plant_Type.TAB_SCROLL.dec(); });
-    this.CONTROLS["↓"].onClick(() => { Upgrade_Plant_Type.TAB_SCROLL.inc(); });
-    this.CONTROLS["item↑"].ENABLED = false;
-    this.CONTROLS["item↓"].ENABLED = false;
+    this.CONTROLS["\u2191"].onClick(() => { Upgrade_Plant_Type.TAB_SCROLL.dec(); });
+    this.CONTROLS["\u2193"].onClick(() => { Upgrade_Plant_Type.TAB_SCROLL.inc(); });
+    this.CONTROLS["item\u2191"].ENABLED = false;
+    this.CONTROLS["item\u2193"].ENABLED = false;
     this._setItemPanelVisible(false);
     this.INSTRUCTION = [
       "Welcome to Upgrade Plant",
@@ -4811,7 +4896,7 @@ class Upgrade_Plant_Type extends Station {
     ];
   }
   _setItemPanelVisible(v) {
-    for (const k of ["item↑", "item↓", "Purchase", "ProductPicture", "ProductName", "ProductDescription"]) {
+    for (const k of ["item\u2191", "item\u2193", "Purchase", "ProductPicture", "ProductName", "ProductDescription"]) {
       this.CONTROLS[k].VISABLE = v;
     }
   }
@@ -4826,16 +4911,16 @@ class Upgrade_Plant_Type extends Station {
     for (const t of this.TAB) t.Process();
   }
   Check_BUTTONS_ENABLED() {
-    this.CONTROLS["↑"].ENABLED = Upgrade_Plant_Type.TAB_SCROLL.BASIS > 0;
-    this.CONTROLS["↓"].ENABLED = Upgrade_Plant_Type.TAB_SCROLL.BASIS < Upgrade_Plant_Type.TAB_SCROLL.GAP * (this.TAB.length - 1);
+    this.CONTROLS["\u2191"].ENABLED = Upgrade_Plant_Type.TAB_SCROLL.BASIS > 0;
+    this.CONTROLS["\u2193"].ENABLED = Upgrade_Plant_Type.TAB_SCROLL.BASIS < Upgrade_Plant_Type.TAB_SCROLL.GAP * (this.TAB.length - 1);
     const sel = Upgrade_Plant_Type.SELECTED_TAB;
     const tab = sel === -1 ? null : this.TAB[sel];
-    this.CONTROLS["←"].VISABLE = this.CONTROLS["→"].VISABLE = sel !== -1;
+    this.CONTROLS["\u2190"].VISABLE = this.CONTROLS["\u2192"].VISABLE = sel !== -1;
     this._setItemPanelVisible(sel !== -1 && tab.ITEM_SELECTED !== -1);
     if (sel !== -1) {
       const idx = tab.ITEM_SCROLL_IDX;
-      this.CONTROLS["←"].ENABLED = idx > 0;
-      this.CONTROLS["→"].ENABLED = idx < tab.ITEM_COUNT - 1;
+      this.CONTROLS["\u2190"].ENABLED = idx > 0;
+      this.CONTROLS["\u2192"].ENABLED = idx < tab.ITEM_COUNT - 1;
     }
   }
   SaveString() {
@@ -5451,7 +5536,7 @@ const Sky = {
 const GOODBYE_INFO =
   "Hello, Hope You Like this Game\r\n" +
   "I'm the Creator, Thanks for Playing :)\r\n" +
-  "Name : 余柏成(Burney)\r\n" +
+  "Name : \u4f59\u67cf\u6210(Burney)\r\n" +
   "Email : fsps60312@yahoo.com.tw\r\n" +
   "Cellphone : 0919508359\r\n" +
   "Facebook : https://www.facebook.com/fsps60312\r\n" +
@@ -5757,7 +5842,7 @@ const Game = {
       ctx.fillStyle = "#e2e8f0";
       ctx.font = `bold 24px ${FONT_FAMILY}`;
       ctx.textAlign = "center";
-      ctx.fillText("Digging Game 2 (鑽礦遊戲2 v2.2.16)", 375, 195);
+      ctx.fillText("Digging Game 2 (\u947d\u7926\u904a\u62322 v2.2.16)", 375, 195);
       ctx.font = `16px ${FONT_FAMILY}`;
       ctx.fillStyle = "#94a3b8";
       ctx.fillText(`Loading Assets... ${done} / ${total}`, 375, 235);
@@ -5868,7 +5953,7 @@ const Game = {
     var root = document.getElementById("dg2-root");
     if (root && !root.dataset.dg2Booted) {
       root.dataset.dg2Booted = "1";
-      Game.Boot(root, ASSET_BASE_URL);
+      Game.Boot(root, ASSET_BASE_URLS);
     }
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);

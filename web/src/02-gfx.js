@@ -623,8 +623,67 @@ const Assets = {
     return s;
   },
 
-  loadAll(baseUrl, onProgress) {
-    Assets.baseUrl = baseUrl.endsWith("/") ? baseUrl : (baseUrl ? baseUrl + "/" : "");
+  baseUrls: [],
+
+  _loadImageOnce(url) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("Image load error: " + url));
+      img.src = url;
+    });
+  },
+
+  async _resolveBaseUrl(candidates) {
+    const list = (Array.isArray(candidates) ? candidates : [candidates]).map(u =>
+      u.endsWith("/") ? u : (u ? u + "/" : "")
+    );
+    Assets.baseUrls = list;
+    if (list.length <= 1) {
+      Assets.baseUrl = list[0] || "";
+      return Assets.baseUrl;
+    }
+    const probeRel = "Picture/Pod/Machine.png";
+    for (const base of list) {
+      try {
+        const img = await Assets._loadImageOnce(base + Assets.encodeUrlPath(probeRel));
+        Assets.baseUrl = base;
+        Assets.images[probeRel] = Surface.fromImage(img);
+        return base;
+      } catch (_) {}
+    }
+    Assets.baseUrl = list[0];
+    return Assets.baseUrl;
+  },
+
+  async _loadImageWithRetry(rel, maxRetries = 4) {
+    if (Assets.images[rel]) return Assets.images[rel];
+    const encoded = Assets.encodeUrlPath(rel);
+    const bases = Assets.baseUrls.length > 0 ? Assets.baseUrls : [Assets.baseUrl];
+    const startIdx = Math.max(0, bases.indexOf(Assets.baseUrl));
+    const delays = [300, 700, 1500, 3000];
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const base = bases[(startIdx + (attempt >= 2 ? attempt - 1 : 0)) % bases.length];
+      try {
+        const img = await Assets._loadImageOnce(base + encoded);
+        const surf = Surface.fromImage(img);
+        Assets.images[rel] = surf;
+        return surf;
+      } catch (_) {
+        if (attempt < maxRetries) {
+          await new Promise(r => setTimeout(r, delays[attempt] || 2000));
+        }
+      }
+    }
+    console.warn("Failed to load asset after retries:", rel);
+    const fallback = Surface.create(32, 32, new Color(255, 0, 255));
+    Assets.images[rel] = fallback;
+    return fallback;
+  },
+
+  async loadAll(baseUrlOrList, onProgress) {
+    await Assets._resolveBaseUrl(baseUrlOrList);
     const list = Assets.MANIFEST.slice();
     for (const cat of ["Engine", "Drill", "Tank", "Shield", "Cargo"]) {
       for (let lv = 0; lv < 9; lv++) {
@@ -634,24 +693,19 @@ const Assets = {
     Assets.total = list.length;
     Assets.loaded = 0;
 
-    return Promise.all(list.map(rel => new Promise((resolve) => {
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => {
-        Assets.images[rel] = Surface.fromImage(img);
+    // Concurrency-limited worker pool (max 6 in-flight) to avoid GitHub/CDN 403 rate limiting
+    const CONCURRENCY = 6;
+    let nextIdx = 0;
+    const worker = async () => {
+      while (nextIdx < list.length) {
+        const rel = list[nextIdx++];
+        await Assets._loadImageWithRetry(rel, 4);
         Assets.loaded++;
         if (onProgress) onProgress(Assets.loaded, Assets.total, rel);
-        resolve();
-      };
-      img.onerror = () => {
-        // Fallback 32x32 magenta placeholder so game never crashes if an external CDN hiccups
-        console.warn("Failed to load asset:", rel);
-        Assets.images[rel] = Surface.create(32, 32, new Color(255, 0, 255));
-        Assets.loaded++;
-        if (onProgress) onProgress(Assets.loaded, Assets.total, rel);
-        resolve();
-      };
-      img.src = Assets.baseUrl + Assets.encodeUrlPath(rel);
-    })));
+      }
+    };
+    const workers = [];
+    for (let i = 0; i < CONCURRENCY; i++) workers.push(worker());
+    await Promise.all(workers);
   }
 };

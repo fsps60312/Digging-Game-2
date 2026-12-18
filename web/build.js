@@ -22,7 +22,8 @@ let combinedJs = files.map(f => {
   return `\n// --- ${f} ---\n` + txt;
 }).join("\n");
 
-// Basic safe minification (strip full-line // comments and blank lines) to keep Blogspot HTML compact
+// Basic safe minification + ASCII Unicode escaping so Blogspot/Blogger never turns
+// non-ASCII characters (like ↑ ↓ ← → ∞ or Chinese text) into HTML entities (&#8593;) inside <script>!
 function compactJs(src) {
   return src
     .split(/\r?\n/)
@@ -32,7 +33,8 @@ function compactJs(src) {
       return t.length > 0 && !t.startsWith("//");
     })
     .join("\n")
-    .replace(/<\/script>/gi, "<\\/script>");
+    .replace(/<\/script>/gi, "<\\/script>")
+    .replace(/[^\x00-\x7F]/g, ch => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
 const css = `
@@ -86,19 +88,20 @@ const widgetHtml = `
 </div>
 `.trim();
 
-const bootSnippet = (defaultBaseUrl) => `
+const bootSnippet = (defaultBases) => `
 (function() {
   "use strict";
-  // Configure where Picture/ and Sound/ assets are hosted:
-  var DEFAULT_ASSET_BASE = ${JSON.stringify(defaultBaseUrl)};
+  // Configure where Picture/ and Sound/ assets are hosted (ordered fallback list):
+  var DEFAULT_ASSET_BASES = ${JSON.stringify(defaultBases)};
   var params = new URLSearchParams(window.location.search);
-  var ASSET_BASE_URL = params.get("assets") || window.DG2_ASSET_BASE_URL || DEFAULT_ASSET_BASE;
+  var customBase = params.get("assets") || window.DG2_ASSET_BASE_URL;
+  var ASSET_BASE_URLS = customBase ? [customBase] : DEFAULT_ASSET_BASES;
 ${compactJs(combinedJs)}
   function start() {
     var root = document.getElementById("dg2-root");
     if (root && !root.dataset.dg2Booted) {
       root.dataset.dg2Booted = "1";
-      Game.Boot(root, ASSET_BASE_URL);
+      Game.Boot(root, ASSET_BASE_URLS);
     }
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
@@ -121,24 +124,31 @@ ${css}
 <body>
 ${widgetHtml}
 <script>
-${bootSnippet("./assets/")}
+${bootSnippet(["./assets/"])}
 </script>
 </body>
 </html>
 `;
 
 // 2. Blogspot (Blogger) HTML Post Snippet (Hybrid of B)
-// Uses CDATA wrapper so Blogger's HTML/XML parser never mangles <, >, & inside JS!
-const CDN_DEFAULT = "https://cdn.jsdelivr.net/gh/fsps60312/Digging-Game-2@master/web/assets/";
+// Uses CDATA wrapper + pure 7-bit ASCII \uXXXX escapes inside <script> so Blogger never mangles
+// <, >, &, or Unicode arrows (↑ ↓ ← →) into HTML entities like &#8593;.
+// Prefers GitHub Pages (Fastly CDN, no 50 MB jsDelivr repo cap, no 403 rate limits) and falls
+// back to raw.githubusercontent.com with concurrency throttling + automatic retry backoff.
+const BLOGSPOT_ASSET_BASES = [
+  "https://fsps60312.github.io/Digging-Game-2/web/assets/",
+  "https://raw.githubusercontent.com/fsps60312/Digging-Game-2/master/web/assets/"
+];
 const blogspotHtml = `<!--
   Digging Game 2 (鑽礦遊戲2 v2.2.16) - Blogspot HTML Post Snippet
   How to publish on blogspot.com:
-    1. Push the web/assets/ folder to your GitHub repo (fsps60312/Digging-Game-2),
-       or host web/assets/ on GitHub Pages.
+    1. Push web/assets/ to your GitHub repo (fsps60312/Digging-Game-2) and enable
+       GitHub Pages (Settings -> Pages -> Deploy from branch: master / root) so assets
+       serve via Fastly CDN with zero 403 rate-limit issues.
+       (If GitHub Pages is not enabled yet, it automatically falls back to raw.githubusercontent.com
+       with throttled concurrency + exponential retry backoff.)
     2. In Blogger, create a New Post, switch to "HTML view" (do NOT switch back to Compose view),
        and paste everything below.
-    3. Optional: to use GitHub Pages instead of jsDelivr, change DEFAULT_ASSET_BASE below to:
-       "https://fsps60312.github.io/Digging-Game-2/web/assets/"
 -->
 <style>
 ${css}
@@ -146,7 +156,7 @@ ${css}
 ${widgetHtml}
 <script>
 //<![CDATA[
-${bootSnippet(CDN_DEFAULT)}
+${bootSnippet(BLOGSPOT_ASSET_BASES)}
 //]]>
 </script>
 `;

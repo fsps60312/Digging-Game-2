@@ -9,12 +9,14 @@ const rootDir = path.resolve(__dirname, "..");
 const webDir = __dirname;
 const assetsDir = path.join(webDir, "assets");
 
-// 1. Verify blogspot-post.html structure & JS syntax
+// 1. Verify blogspot-post.html structure, pure 7-bit ASCII JS (no Blogger &#NNNN; mangling!), & syntax
 const blogspotHtml = fs.readFileSync(path.join(webDir, "blogspot-post.html"), "utf8");
 const scriptMatch = blogspotHtml.match(/<script>\s*\/\/<!\[CDATA\[([\s\S]*?)\/\/\]\]>\s*<\/script>/);
 assert(scriptMatch, "blogspot-post.html must have a CDATA-wrapped <script> block");
+assert(!/[^\x00-\x7F]/.test(scriptMatch[1]), "blogspot-post.html <script> must be strictly 7-bit ASCII (escaped via \\uXXXX)");
+assert(scriptMatch[1].includes("\\u2191Speed Up "), "Speed Up arrow must be Unicode-escaped as \\u2191");
 new vm.Script(scriptMatch[1], { filename: "blogspot-post.html" });
-console.log("[PASS] blogspot-post.html syntax & CDATA wrapper valid (" + (Buffer.byteLength(blogspotHtml) / 1024).toFixed(1) + " KB)");
+console.log("[PASS] blogspot-post.html syntax, CDATA wrapper & pure-ASCII escaping valid (" + (Buffer.byteLength(blogspotHtml) / 1024).toFixed(1) + " KB)");
 
 // 2. Build mock browser environment for headless simulation
 class MockCanvas {
@@ -251,3 +253,4 @@ for (const sf of savFiles) {
 }
 
 console.log("\nALL VERIFICATION CHECKS PASSED!");
+process.exit(0);

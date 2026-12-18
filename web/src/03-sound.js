@@ -63,12 +63,32 @@ const Sound = {
     }
   },
 
+  async _fetchAudioWithRetry(name, maxRetries = 3) {
+    const encoded = Assets.encodeUrlPath("Sound/" + name + ".mp3");
+    const bases = Assets.baseUrls && Assets.baseUrls.length > 0 ? Assets.baseUrls : [Assets.baseUrl];
+    const startIdx = Math.max(0, bases.indexOf(Assets.baseUrl));
+    const delays = [400, 1000, 2200];
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const base = bases[(startIdx + (attempt >= 2 ? attempt - 1 : 0)) % bases.length];
+      try {
+        const r = await fetch(base + encoded);
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return await r.arrayBuffer();
+      } catch (_) {
+        if (attempt < maxRetries) {
+          await new Promise(res => setTimeout(res, delays[attempt] || 2000));
+        }
+      }
+    }
+    return null;
+  },
+
   _loadBuffer(name) {
     if (Sound.buffers[name]) return Promise.resolve(Sound.buffers[name]);
     if (Sound.loading[name]) return Sound.loading[name];
-    const p = fetch(Sound._soundUrl(name))
-      .then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+    const p = Sound._fetchAudioWithRetry(name, 3)
       .then(ab => {
+        if (!ab) return null;
         const ctx = Sound._ensureCtx();
         if (!ctx) return null;
         return ctx.decodeAudioData(ab);
@@ -80,12 +100,29 @@ const Sound = {
           if (entry && entry.wanted && !entry.source && Sound.PlaySound && Sound.unlocked) {
             Sound._startSfxLoop(name, entry.looping);
           }
+        } else {
+          delete Sound.loading[name];
         }
         return buf;
       })
-      .catch(() => null);
+      .catch(() => {
+        delete Sound.loading[name];
+        return null;
+      });
     Sound.loading[name] = p;
     return p;
+  },
+
+  _preloadAllSfxThrottled() {
+    const queue = Sound.SFX_NAMES.slice();
+    const CONCURRENCY = 4;
+    const worker = async () => {
+      while (queue.length > 0) {
+        const name = queue.shift();
+        await Sound._loadBuffer(name);
+      }
+    };
+    for (let i = 0; i < CONCURRENCY; i++) worker();
   },
 
   _startBgm(name, volumeDb) {
@@ -136,10 +173,8 @@ const Sound = {
   InitialComponents() {
     Sound.PlaySound = true;
     Sound.StopAll();
-    // Preload all 23 small SFX asynchronously in background
-    for (const name of Sound.SFX_NAMES) {
-      Sound._loadBuffer(name);
-    }
+    // Preload all 23 small SFX with concurrency throttling to avoid 403 rate limits
+    Sound._preloadAllSfxThrottled();
     Sound.BackgroundPlayNow = RANDOM.next(0, Sound.BackgroundLength.length - 1);
     Sound.BackgroundToPlay = Sound.BackgroundPlayNow;
     Sound.TimeRemain = Sound.BackgroundLength[Sound.BackgroundPlayNow];
