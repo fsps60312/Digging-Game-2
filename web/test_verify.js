@@ -84,7 +84,8 @@ vm.createContext(sandbox);
 
 const srcFiles = [
   "01-utils.js", "02-gfx.js", "03-sound.js", "04-types.js",
-  "05-core.js", "06-world.js", "07-stations.js", "08-sky.js", "09-game.js"
+  "05-core.js", "06-world.js", "07-stations.js", "08-sky.js", "09-game.js",
+  "10-boss-ai.js"
 ];
 for (const f of srcFiles) {
   const code = fs.readFileSync(path.join(webDir, "src", f), "utf8");

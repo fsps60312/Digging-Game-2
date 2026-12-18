@@ -56,7 +56,7 @@ const Keys = {
   P: "P", Escape: "Escape",
   W: "W", S: "S", A: "A", D: "D",
   M: "M", Q: "Q", Back: "Back",
-  N: "N", B: "B", O: "O",
+  N: "N", B: "B", O: "O", K: "K",
   D1: "D1", D2: "D2", D3: "D3", D4: "D4", D5: "D5"
 };
 
@@ -80,6 +80,7 @@ function mapDomKey(e) {
     case "KeyN": return Keys.N;
     case "KeyB": return Keys.B;
     case "KeyO": return Keys.O;
+    case "KeyK": return Keys.K;
     case "Digit1": case "Numpad1": return Keys.D1;
     case "Digit2": case "Numpad2": return Keys.D2;
     case "Digit3": case "Numpad3": return Keys.D3;

@@ -213,6 +213,7 @@ const Game = {
     }
     Game.TIME += 1.0 / CONST.UpdateFrequency;
     PublicVariables.Process();
+    if (typeof DG2Agent !== "undefined") DG2Agent.Process();
 
     if (Game.EARTHQUAKE === 0.0) Game.BACKUP_BACKPOS = Background.POS.clone();
     if (Game.EARTHQUAKE > 0.0) {
@@ -319,6 +320,14 @@ const Game = {
       if (AI_Controler.ACTIVATED) {
         const dNames = ["Up", "Down", "Left", "Right"];
         s += ` | AI: ${dNames[AI_Controler.DIRECTION_DATA]} ${AI_Controler.LENGTH_DATA}`;
+      }
+      if (typeof DG2Agent !== "undefined" && DG2Agent.isActive()) {
+        const b = Sky.PLANETS.length > 0 ? Sky.PLANETS[0] : null;
+        if (DG2Agent._bossAIActive) {
+          s += b ? ` | BossAI[${BossAI.phase}]: ${b.TEXT} ${Math.max(0, b.BLOOD).toFixed(0)}/${b.MAX_BLOOD}` : ` | BossAI: ALL CLEAR!`;
+        } else {
+          s += ` | Agent: ${DG2Agent._agentName}`;
+        }
       }
       if (PublicVariables.MonitorVisible) {
         s += ` | Pos:(${Pod.POS.X.toFixed(1)}, ${Pod.POS.Y.toFixed(1)}) Depth:${Math.floor(Pod.POS.Y)} Objects:${Block.OBJECTS.size + Background.OBJECTS.size}`;
@@ -541,6 +550,17 @@ const Game = {
     };
     if (touchToggleBtn) {
       touchToggleBtn.addEventListener("click", () => { Sound.unlock(); setTouchVisible(!touchVisible); });
+    }
+    const bossAiBtn = rootEl.querySelector(".dg2-btn-bossai");
+    if (bossAiBtn && typeof DG2Agent !== "undefined") {
+      DG2Agent._onStatusChange = () => {
+        bossAiBtn.classList.toggle("dg2-on", DG2Agent._bossAIActive);
+      };
+      bossAiBtn.addEventListener("click", () => {
+        Sound.unlock();
+        DG2Agent.toggleBossAI();
+        canvas.focus();
+      });
     }
     bindBtn(".dg2-btn-save", () => {
       if (!Game_Saver.CAN_SAVE) Win8Message.Add("You Can't Save Game Now", Color.fromArgb(128, 255, 0, 0));

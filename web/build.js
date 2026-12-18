@@ -14,7 +14,8 @@ const files = [
   "06-world.js",
   "07-stations.js",
   "08-sky.js",
-  "09-game.js"
+  "09-game.js",
+  "10-boss-ai.js"
 ];
 
 let combinedJs = files.map(f => {
@@ -98,6 +99,7 @@ const widgetHtml = `
   </div>
   <div class="dg2-bar">
     <button type="button" class="dg2-btn dg2-btn-touch">Touch</button>
+    <button type="button" class="dg2-btn dg2-btn-bossai">Boss AI (K)</button>
     <button type="button" class="dg2-btn dg2-btn-save">Save (Backspace)</button>
     <button type="button" class="dg2-btn dg2-btn-export">Export Save.sav</button>
     <button type="button" class="dg2-btn dg2-btn-import">Import Save.sav</button>
